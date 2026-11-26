@@ -1,0 +1,102 @@
+.schedule-page { display: grid; gap: 16px; }
+.schedule-tabs, .schedule-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.schedule-tabs .button[aria-pressed="true"] { color: var(--primary); background: #edf4ff; border-color: #b6d2f4; }
+.schedule-panel, .schedule-drawer {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  min-width: 0;
+}
+.schedule-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.schedule-heading h2, .schedule-panel > h2 { margin: 0 0 8px; font-size: 19px; }
+.schedule-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 16px 0; }
+.schedule-form label { display: grid; gap: 4px; font-size: 14px; }
+.schedule-form label.inline-control { display: inline-flex; align-items: center; }
+.compact-list { padding: 0; margin: 12px 0 0; list-style: none; }
+.compact-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; border-top: 1px solid var(--border); }
+.schedule-scroll { overflow: auto; margin-top: 12px; }
+.shift-grid { width: 100%; min-width: 770px; border-collapse: collapse; table-layout: fixed; }
+.shift-grid th, .shift-grid td { border: 1px solid var(--border); padding: 8px; vertical-align: top; font-size: 13px; }
+.shift-grid thead { background: var(--page); color: var(--secondary); }
+.shift-grid th[scope="row"] { text-align: left; }
+.shift-slot {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  text-align: left;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--page);
+  cursor: pointer;
+}
+.shift-slot + .shift-slot { margin-top: 8px; }
+.compact-list .shift-slot { max-width: 320px; }
+.status-tag {
+  display: inline-block;
+  width: max-content;
+  border-radius: 4px;
+  padding: 2px 6px;
+  color: var(--secondary);
+  background: #edf3fa;
+}
+.status-tag[data-state="PUBLISHED"], .status-tag[data-state="COMPLETED"] { color: var(--success); background: var(--success-soft); }
+.status-tag[data-state="PENDING"], .status-tag[data-state="CHECKED_IN"] { color: var(--pending); background: var(--pending-soft); }
+.status-tag[data-state="REJECTED"], .status-tag[data-state="CANCELLED"] { color: var(--error); background: var(--error-soft); }
+.schedule-drawer {
+  position: fixed;
+  top: 64px;
+  bottom: 0;
+  right: 0;
+  width: min(var(--drawer-width), 100%);
+  z-index: 3;
+  overflow: auto;
+  padding: 24px;
+  box-shadow: -4px 0 20px #17283e12;
+}
+.muted { color: var(--secondary); }
+.appointment-grid th:first-child { width: 92px; }
+.appointment-grid td { min-width: 142px; }
+.appointment-grid td > div + div { margin-top: 8px; }
+.appointment-action { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.appointment-action h3 { margin: 0 0 8px; }
+
+@media (max-width: 760px) {
+  .schedule-panel, .schedule-drawer { padding: 12px; }
+  .schedule-drawer { top: 0; }
+}
+
+.appointment-day { display: grid; gap: 10px; min-width: 0; }
+.appointment-day > p { margin: 0; }
+.appointment-day-key { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; }
+.appointment-day-key span::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 3px; background: #3f699b; }
+.appointment-day-key [data-key="candidate"]::before { background: #278872; }
+.appointment-day-key [data-key="off"]::before { background: #cbd5db; }
+.appointment-day-key [data-key="blocked"]::before { background: #8d9da8; }
+.appointment-timeline-scroll { overflow: auto; max-height: min(68vh, 680px); border: 1px solid #dbe5e9; border-radius: 10px; }
+.appointment-timeline { display: grid; width: max-content; min-width: 100%; }
+.appointment-time-axis { position: sticky; left: 0; z-index: 3; background: #f7f9fb; }
+.appointment-track { min-width: 0; border-left: 1px solid #e0e8eb; }
+.appointment-track-head { position: sticky; top: 0; z-index: 2; min-height: 52px; padding: 7px 9px; background: #f5f9fb; box-shadow: 0 1px #dce6eb; }
+.appointment-track-head h3 { margin: 0 0 2px; font-size: 14px; }
+.appointment-track-head span { display: block; font-size: 11px; color: #4e6671; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.appointment-time-axis time { position: absolute; left: 8px; padding-top: 2px; font-size: 12px; color: #526973; font-variant-numeric: tabular-nums; }
+.appointment-track-slots { position: relative; background: repeating-linear-gradient(to bottom,#dee7ed 0 1px,transparent 1px 47px,#edf2f5 47px 48px,transparent 48px 96px); }
+.appointment-time-block { position: absolute; left: 3px; right: 3px; min-width: 0; max-width: 100%; border: 1px solid transparent;
+  padding: 1px 6px; overflow: hidden; font-size: 11px; text-align: left; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.appointment-time-block span,.appointment-time-block strong { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.appointment-time-block[data-key="off"] { color: #60727b; background: repeating-linear-gradient(135deg,#f4f6f8,#f4f6f8 7px,#eef2f5 7px,#eef2f5 14px); }
+.appointment-time-block[data-key="past"] { color: #5d6d74; background: #eef2f3; }
+.appointment-time-block[data-key="blocked"] { color: #415367; background: repeating-linear-gradient(135deg,#e6ebf0,#e6ebf0 6px,#d9e1e7 6px,#d9e1e7 12px); }
+.appointment-time-candidate { border: 1px dashed #96c9b7; background: #edf8f3; color: #1d6453; }
+button.appointment-time-candidate:hover { background: #d8eee4; }
+.appointment-time-event { z-index: 1; border-left: 3px solid #376ea3; background: #e4effb; color: #1b4367; }
+.appointment-time-event strong { font-size: 12px; }
+.appointment-time-event[data-state="CHECKED_IN"],.appointment-time-event[data-state="IN_TREATMENT"] { border-left-color: #147963; background: #e0f2eb; color: #195346; }
+.appointment-time-event[data-state="COMPLETED"] { border-left-color: #6965a2; background: #eceaf7; color: #484477; }
+.appointment-time-event[data-state="CANCELLED"],.appointment-time-event[data-state="NO_SHOW"] { border-left-color: #a56f3c; background: #f9eddf; color: #734b2b; }
+.appointment-time-block:focus-visible { z-index: 2; outline: 2px solid #164770; outline-offset: -2px; }
+.appointment-time-now { position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none; border-top: 1px solid #dc6e68; }
+@media (max-width: 600px) { .appointment-timeline-scroll { max-height: 57vh; } }
