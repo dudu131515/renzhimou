@@ -130,12 +130,12 @@ export function workspaceTabs(group: ReturnType<typeof groupedNavigation>[number
       ...(hasRole(identity, ["FRONT_DESK","DENTIST","CLINIC_MANAGER"], clinic) ? [{path: "/billing/corrections", label: "更正与审批"}] : []),
     ];
     if (section.path === "/operations") return [
-      ...(canReport ? [{path: "/operations/report", label: "经营报告"}, {path: "/operations/compare", label: "门店对比"}, {path: "/operations/assistant", label: "经营智能助手"}] : []),
+      ...(canReport ? [{path: "/operations/report", label: "经营总览"}, {path: "/operations/compare", label: "门店对比"}, {path: "/operations/assistant", label: "经营智能助手"}] : []),
       ...(!canReport && canQuarter && !hasRole(identity, ["CLINIC_MANAGER"], clinic)
-        ? [{path: "/operations/quarters", label: "季度核算"}, {path: "/operations/expenses", label: "费用登记"}]
+        ? [{path: "/operations/quarters", label: "绩效管理"}, {path: "/operations/expenses", label: "费用管理"}]
         : [
-          ...(canExpense ? [{path: "/operations/expenses", label: "费用登记"}] : []),
-          ...(canQuarter ? [{path: "/operations/quarters", label: "季度核算"}] : []),
+          ...(canExpense ? [{path: "/operations/expenses", label: "费用管理"}] : []),
+          ...(canQuarter ? [{path: "/operations/quarters", label: "绩效管理"}] : []),
         ]),
     ];
     if (section.path === "/admin") return administrationTabs(identity);

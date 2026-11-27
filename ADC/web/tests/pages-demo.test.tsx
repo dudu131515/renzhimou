@@ -23,7 +23,7 @@ test("the four standard roles are separated from special accounts and headquarte
   fireEvent.change(roles, {target:{value:"scheduler"}});
   const nav = await screen.findByRole("navigation", {name:"业务导航"});
   fireEvent.click(within(nav).getByRole("button", {name:/经营与配置/}));
-  for (const name of ["经营报告", "项目与价格", "季度核算"]) {
+  for (const name of ["经营总览", "项目与价格", "绩效管理"]) {
     expect(within(nav).getByRole("link", {name})).toBeTruthy();
   }
   expect(within(nav).queryByRole("link", {name:"员工与权限"})).toBeNull();
@@ -68,6 +68,29 @@ test("formal billing search opens the selected sample invoice", async () => {
   expect(await screen.findByRole("heading",{name:"ADC-DEMO-INV-120"})).toBeTruthy();
   expect(screen.getAllByText(/100\.00/).length).toBeGreaterThan(0);
   expect(screen.queryByText("ADC-DEMO-001",{exact:true})).toBeNull();
+});
+
+test("sample patient record presents continuous care and billing at a glance", async () => {
+  open("patients");
+  fireEvent.click(await screen.findByRole("button", {name:/陈晓雨/}));
+  expect(await screen.findByRole("heading", {name:"连续服务概览"})).toBeTruthy();
+  expect(screen.getByText("预约 2 笔")).toBeTruthy();
+  expect(screen.getByText("就诊 1 次")).toBeTruthy();
+  expect(screen.getByText("账单 1 张")).toBeTruthy();
+  expect(screen.getByText("待收 ¥100.00")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:/查看就诊详情/}));
+  expect(await screen.findByRole("heading", {name:"就诊摘要"})).toBeTruthy();
+  expect(screen.getByText("洁牙护理 · 1.000 次")).toBeTruthy();
+});
+
+test("registration offers the existing chart before saving a same-name patient", async () => {
+  open("patients");
+  fireEvent.click(await screen.findByRole("button", {name:/登记新患者/}));
+  fireEvent.change(screen.getByLabelText("患者姓名"), {target:{value:"陈晓雨"}});
+  const match = await screen.findByRole("button", {name:/使用现有档案.*陈晓雨/});
+  fireEvent.click(match);
+  expect(await screen.findByRole("heading", {name:"连续服务概览"})).toBeTruthy();
+  expect(screen.queryByRole("button", {name:"保存患者档案"})).toBeNull();
 });
 
 test("sample staff use the shared schedule to draft, accept and publish a shift", async () => {

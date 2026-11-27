@@ -10,13 +10,13 @@ from adc.clinical.models import Visit
 from adc.common.http import ApiProblem
 from adc.identity.models import Clinic, EmployeeRole
 from adc.reporting import fact_queries
+from adc.reporting.business_metrics import APPOINTMENT_GROUPS, appointment_group, collect
 from adc.reporting.models import DentistPerformance
 from adc.reporting.period_locks import BUSINESS_ZONE
 from adc.reporting.permissions import QUERY, filter_clinics, includes_company, visible_scope
 from adc.scheduling.models import EmployeeQualification, Shift
 
 
-APPOINTMENT_GROUPS = ("attended", "patient_cancelled", "no_show", "unprocessed", "clinic_cancelled", "unclassified")
 MONEY = ("revenue", "material_cost", "operating_cost", "net_profit")
 
 
@@ -53,28 +53,16 @@ def authorized_filters(principal, filters):
     return sorted(clinics), sorted(dentists)
 
 
-def appointment_group(row):
-    if row["clinic_cancelled"]:
-        return "clinic_cancelled"
-    if row["actual"]:
-        return "attended"
-    if row["patient_cancelled"]:
-        return "patient_cancelled"
-    if row["status"] == "NO_SHOW" and row["verified_no_show"]:
-        return "no_show"
-    if row["status"] in {"CONFIRMED", "CHECKED_IN"} and not row["is_attended"]:
-        return "unprocessed"
-    return "unclassified"
-
-
 def appointment_metrics(first, last, cutoff, clinics, dentists, details):
     for row in fact_queries.appointment_facts(first, last, cutoff, clinics, dentists):
-        details[appointment_group(row)].append({
+        record = {
             "appointment_id": str(row["appointment_id"]), "appointment_no": row["appointment_no"],
             "clinic_id": str(row["clinic_id"]), "dentist_id": str(row["dentist_id"]),
             "service_date": row["service_date"].isoformat(), "slot_end_at": row["slot_end_at"].isoformat(),
             "status": row["status"],
-        })
+        }
+        details[appointment_group(row)].append(record)
+        details["appointments"].append(record)
     counts = {key: len(details[key]) for key in APPOINTMENT_GROUPS}
     denominator = sum(counts[key] for key in APPOINTMENT_GROUPS[:4])
     return {
@@ -250,7 +238,7 @@ def report(principal, filters, cutoff):
     if dentists:
         visit_query = visit_query.filter(main_dentist_id__in=dentists)
     details = {key: [] for key in (
-        *APPOINTMENT_GROUPS, "actual_starts", "normal_completions", "actual_treatments", "coverage", "accrued",
+        *APPOINTMENT_GROUPS, "appointments", "actual_starts", "normal_completions", "actual_treatments", "coverage", "accrued",
         "outstanding", "received", "refunded", "net_received", "skills", "performance", "expenses",
     )}
     metadata = {
@@ -263,6 +251,11 @@ def report(principal, filters, cutoff):
             "skills": "查询截止日的有效资格", "performance": "自然季度内最新已确认版本",
         },
     }
+    business, business_details = collect(
+        first, last, start, end, cutoff, clinics, dentists, cutoff.astimezone(BUSINESS_ZONE).date(),
+    )
+    details.update(business_details)
+    metadata["sources"].update(business["sources"])
     results = {
         "appointments": appointment_metrics(first, last, cutoff, clinics, dentists, details),
         "clinical": visit_metrics(visit_query, start, end, cutoff, clinics, dentists, details),
@@ -270,6 +263,7 @@ def report(principal, filters, cutoff):
         "financial": financial_metrics(visit_query, start, end, cutoff, clinics, dentists, details),
         "skills": qualification_metrics(clinics, dentists, cutoff.astimezone(BUSINESS_ZONE).date(), details),
         "performance": performance_metrics(first, last, clinics, dentists, details),
+        **business,
         "detail_metrics": list(details),
     }
     return metadata, results, details

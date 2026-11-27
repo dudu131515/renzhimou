@@ -163,8 +163,9 @@ export function createSampleWorkspace() {
     start_at:at("2026-11-"+(23+i),"08:00"),end_at:at("2026-11-"+(23+i),"18:00"),
     required_qualification_id:i%3===0?"2":null,required_count:i%2?2:1}));
   type ReportItem = {appointment_no:string; clinic_id:string; dentist_id?:string; service_date:string;
-    status:string; invoice_no?:string; visit_id?:string; accrued?:number; received?:number; refunded?:number; outstanding?:number};
-  const reports=new Map<string,{items:ReportItem[];asOf:string}>();
+    status:string; invoice_no?:string; visit_id?:string; accrued?:number; received?:number; refunded?:number; outstanding?:number;
+    minutes?:number};
+  const reports=new Map<string,{items:ReportItem[];asOf:string;details?:Record<string,Record<string,unknown>[]>}>();
   let next=1000;
   const id=()=>String(++next);
   const periods:Period[]=[{period_id:"4",year:2026,quarter:4},{period_id:"3",year:2026,quarter:3},
@@ -176,7 +177,8 @@ export function createSampleWorkspace() {
   revisions.get("3")!.push({...version("3",2,"CONFIRMED",91680,23000,v3base.company),
     source:{adjustment_id:"ADC-ADJ-347",invoice_id:"INV-258",visit_id:"V-108",approver_id:"5",
       signed_amount:"-320.00",approved_at:at("2026-10-13","10:30")}});
-  const expenses = periods.flatMap(p=>["租赁","设备维护","诊室消毒","水电","行政支持","员工培训"].map((expense_category,i)=>({
+  const expenses: {expense_id:string;period_id:string;clinic_id:string;expense_category:string;scope:string;
+    amount:string;evidence_ref:string;dentist_id?:unknown}[] = periods.flatMap(p=>["租赁","设备维护","诊室消毒","水电","行政支持","员工培训"].map((expense_category,i)=>({
     expense_id:p.period_id+"0"+i,period_id:p.period_id,clinic_id:i%2?"river":"central",expense_category,
     scope:"SHARED",amount:(320+i*230).toFixed(2),evidence_ref:"ADC-EXP-"+p.period_id+"-"+i,
   })));
@@ -252,6 +254,12 @@ export function createSampleWorkspace() {
     visit:clinical.visit,visitId:clinical.visitIdForAppointment,chair:clinical.chairForAppointment,
     treatmentRefund:clinical.refundForAppointment,
     billStatus:bill => bills[bill]?.outstanding === 0 ? "SETTLED" : bills[bill]?.received ? "PART_PAID" : "ISSUED",
+    invoiceSummary:bill => {
+      const row=bills[bill];
+      const accrued=row?.due ?? 0,net=(row?.received ?? 0)-(row?.refunded ?? 0);
+      return {accrued:accrued.toFixed(2),net_received:net.toFixed(2),outstanding:(row?.outstanding ?? 0).toFixed(2),
+        refund_due:Math.max(0,net-accrued).toFixed(2)};
+    },
     id,clock:sampleTime,
   });
   const billing = createSampleBilling({bills,appointments:previewAppointments,id,clockDate:sampleDate,visit:clinical.visit,
@@ -406,7 +414,241 @@ export function createSampleWorkspace() {
             outstanding:bill?.outstanding.toFixed(2) ?? null, refund_remaining:remaining.toFixed(2), pending_refund:pending.toFixed(2)}];
         }).sort((left, right) => right.ended_at.localeCompare(left.ended_at) || right.visit_id.localeCompare(left.visit_id));
       const offset = Number(q.get("cursor") ?? "0");
-      return {items:items.slice(offset, offset + 20), next_cursor:offset + 20 < items.length ? String(offset + 20) : null};
+      return {items:items.slice(offset, offset + 20), next_cursor:offset + 20 < items.length ? String(offset + 20) : null,
+        summary:{total_records:items.length,waiting_invoice:items.filter(row=>row.billing_state==="WAITING_INVOICE").length,
+          actionable_records:items.filter(row=>row.billing_state!=="SETTLED").length,
+          outstanding:items.reduce((sum,row)=>sum+Number(row.outstanding??0),0).toFixed(2),
+          refund_due:items.reduce((sum,row)=>sum+Number(row.refund_remaining),0).toFixed(2),
+          pending_refund:items.reduce((sum,row)=>sum+Number(row.pending_refund),0).toFixed(2)}};
+    }
+
+    function operatingMetrics(items: ReportItem[], allItems: ReportItem[], from: string, to: string, selectedClinics: string[], selectedDentists: string[]) {
+      const materialRate = 0.26;
+      const attendedStates = new Set(["COMPLETED", "IN_TREATMENT"]);      const rateData = (numerator: number, denominator: number) => ({numerator, denominator,
+        availability: denominator ? "AVAILABLE" : "NOT_APPLICABLE",
+        value: denominator ? (numerator / denominator).toFixed(6) : null});
+      const moneyValue = (value: number) => value.toFixed(2);
+      const daysByClinic = new Map<string, Set<string>>();
+      for (const item of allItems) {
+        if (!daysByClinic.has(item.clinic_id)) daysByClinic.set(item.clinic_id, new Set());
+        daysByClinic.get(item.clinic_id)!.add(item.service_date);
+      }
+      const clinicIds = selectedClinics.length ? selectedClinics : [...daysByClinic.keys()];
+      const revenue = new Map<string, number>(), net = new Map<string, number>();
+      const material = new Map<string, number>(), operating = new Map<string, number>();
+      const attended = new Map<string, number>(), noShow = new Map<string, number>();
+      const cancelled = new Map<string, number>(), unprocessed = new Map<string, number>();
+      const visits = new Map<string, number>(), workMinutes = new Map<string, number>();
+      const occupied = new Map<string, number>(), bookedByDentist = new Map<string, number>();
+      const workload = new Map<string, {clinic_id: string; dentist_id: string; minutes: number; visits: number; revenue: number; material: number}>();
+      const clinicIdsFor = (id: string) => clinicIds.includes(id);
+      const count = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1);
+      const add = (map: Map<string, number>, key: string, value: number) => map.set(key, (map.get(key) ?? 0) + value);
+      const dentistName = (id: string) => employees.find(employee => employee.employee_id === id)?.full_name ?? "牙医 " + id;
+      for (const item of items) {
+        if (!clinicIdsFor(item.clinic_id)) continue;
+        const accrued = Number(item.accrued ?? 0);
+        const dentist = item.dentist_id ?? "1";
+        add(revenue, item.clinic_id, accrued);
+        add(net, item.clinic_id, Number(item.received ?? 0) - Number(item.refunded ?? 0));
+        add(material, item.clinic_id, accrued * materialRate);
+        if (attendedStates.has(item.status)) {
+          count(attended, item.clinic_id);
+          count(visits, item.clinic_id);
+          add(workMinutes, item.clinic_id, 30);
+        }
+        if (attendedStates.has(item.status) || ["CONFIRMED", "CHECKED_IN"].includes(item.status)) {
+          add(occupied, item.clinic_id, item.minutes ?? 30);
+          add(bookedByDentist, item.clinic_id + "|" + dentist, item.minutes ?? 30);
+        }
+        if (item.status === "NO_SHOW") count(noShow, item.clinic_id);
+        if (item.status === "CANCELLED") count(cancelled, item.clinic_id);
+        if (item.status === "CONFIRMED" || item.status === "CHECKED_IN") count(unprocessed, item.clinic_id);
+        const key = item.clinic_id + "|" + dentist;
+        if (!workload.has(key)) workload.set(key, {clinic_id: item.clinic_id, dentist_id: dentist, minutes: 0,
+          visits: 0, revenue: 0, material: 0});
+        const row = workload.get(key)!;
+        if (attendedStates.has(item.status)) { row.minutes += 30; row.visits += 1; }
+        row.revenue += accrued;
+        row.material += accrued * materialRate;
+      }
+      const chairsByClinic = new Map<string, number>();
+      for (const chair of resources) {
+        if (chair.status !== "AVAILABLE") continue;
+        chairsByClinic.set(chair.clinic_id, (chairsByClinic.get(chair.clinic_id) ?? 0) + 1);
+      }
+      const dentistsByClinic = new Map<string, number>();
+      for (const person of people()) {
+        if (selectedDentists.length && !selectedDentists.includes(person.dentist_id)) continue;
+        for (const clinic of person.clinic_ids) dentistsByClinic.set(clinic, (dentistsByClinic.get(clinic) ?? 0) + 1);
+      }
+      const capacityByClinic = new Map<string, number>();
+      const shiftByClinic = new Map<string, number>();
+      for (const clinic of clinicIds) {
+        const days = daysByClinic.get(clinic)?.size ?? 0;
+        const chairs = chairsByClinic.get(clinic) ?? 0;
+        capacityByClinic.set(clinic, days * chairs * 480);
+        shiftByClinic.set(clinic, days * (dentistsByClinic.get(clinic) ?? 0) * 480);
+      }
+      const total = (map: Map<string, number>) => [...map.values()].reduce((sum, value) => sum + value, 0);
+      const trendDays = (Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86400000;
+      const granularity = trendDays <= 62 ? "day" : "month";
+      const buckets: {key: string; label: string; start: string; end: string}[] = [];
+      if (granularity === "day") {
+        for (let offset = 0; offset <= trendDays; offset += 1) {
+          const date = new Date(Date.parse(from + "T00:00:00Z") + offset * 86400000).toISOString().slice(0, 10);
+          buckets.push({key: date, label: date.slice(5), start: date, end: date});
+        }
+      } else {
+        const cursor = new Date(Date.parse(from.slice(0, 7) + "-01T00:00:00Z"));
+        while (cursor.toISOString().slice(0, 10) <= to) {
+          const key = cursor.toISOString().slice(0, 7);
+          buckets.push({key, label: key.slice(0, 4) + "年" + key.slice(5) + "月", start: key + "-01", end: key + "-31"});
+          cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+        }
+      }
+      const bucketOf = (date: string) => granularity === "day" ? date : date.slice(0, 7);
+      const points = new Map(buckets.map(bucket => [bucket.key, {period: bucket.key, label: bucket.label,
+        revenue: 0, material_cost: 0, operating_cost: 0, net_profit: 0, appointments: 0, attended: 0, visits: 0, work_minutes: 0}]));
+      for (const item of items) {
+        if (!clinicIdsFor(item.clinic_id)) continue;
+        const point = points.get(bucketOf(item.service_date));
+        if (!point) continue;
+        const accrued = Number(item.accrued ?? 0);
+        point.revenue += accrued;
+        point.material_cost += accrued * materialRate;
+        point.appointments += 1;
+        if (attendedStates.has(item.status)) { point.attended += 1; point.visits += 1; point.work_minutes += 30; }
+      }
+      const expenseCategoriesByName = new Map<string, number>();
+      const expensePeriods = new Map<string, Period>();
+      const dayMs = 86400000;
+      const dayTime = (day: string) => Date.parse(day + "T00:00:00Z");
+      const weekStart = dayTime(from);
+      const weekEnd = dayTime(to) + dayMs;
+      const operatingDetails = expenses.flatMap(expense => {
+        if (!clinicIdsFor(expense.clinic_id)) return [];
+        const period = periods.find(row => row.period_id === expense.period_id);
+        if (!period) return [];
+        const quarterStart = Date.UTC(period.year, (period.quarter - 1) * 3, 1);
+        const quarterEnd = Date.UTC(period.year, period.quarter * 3, 1);
+        const first = Math.max(quarterStart, weekStart), end = Math.min(quarterEnd, weekEnd);
+        if (end <= first) return [];
+        const active = allItems.filter(item => item.clinic_id === expense.clinic_id && attendedStates.has(item.status));
+        const share = !selectedDentists.length ? 1 : expense.scope === "DIRECT"
+          ? Number(selectedDentists.includes(String(expense.dentist_id)))
+          : active.length ? active.filter(item => selectedDentists.includes(item.dentist_id ?? "")).length / active.length : 0;
+        const slices = new Map<string, number>();
+        for (let day = first; day < end; day += dayMs) {
+          add(slices, bucketOf(new Date(day).toISOString().slice(0, 10)), dayMs);
+        }
+        let allocated = 0;
+        for (const [key, duration] of slices) {
+          const amount = Math.round(100 * Number(expense.amount) * share * duration / (quarterEnd - quarterStart)) / 100;
+          points.get(key)!.operating_cost += amount;
+          allocated += amount;
+        }
+        if (!allocated) return [];
+        add(operating, expense.clinic_id, allocated);
+        add(expenseCategoriesByName, expense.expense_category, allocated);
+        expensePeriods.set(period.period_id, period);
+        return [{...expense, clinic_name: clinicName(expense.clinic_id), period: period.year + " 年第 " + period.quarter + " 季度",
+          recorded_amount: expense.amount, amount: moneyValue(allocated)}];
+      });
+      const revenueTotal = total(revenue), materialTotal = total(material), operatingTotal = total(operating);
+      const netProfit = revenueTotal - materialTotal - operatingTotal;
+      for (const point of points.values()) point.net_profit = point.revenue - point.material_cost - point.operating_cost;
+      const clinics = clinicIds.map(clinic => {
+        const dayCount = daysByClinic.get(clinic)?.size ?? 0;
+        const attendedCount = attended.get(clinic) ?? 0;
+        const appointments = items.filter(item => item.clinic_id === clinic).length;
+        const occupiedMinutes = occupied.get(clinic) ?? 0;
+        const capacity = capacityByClinic.get(clinic) ?? 0;
+        return {clinic_id: clinic, clinic_name: clinicName(clinic),
+          revenue: moneyValue(revenue.get(clinic) ?? 0), net_received: moneyValue(net.get(clinic) ?? 0),
+          material_cost: moneyValue(material.get(clinic) ?? 0), operating_cost: moneyValue(operating.get(clinic) ?? 0),
+          net_profit: moneyValue((revenue.get(clinic) ?? 0) - (material.get(clinic) ?? 0) - (operating.get(clinic) ?? 0)),
+          appointments, attended: attendedCount, no_show: noShow.get(clinic) ?? 0,
+          patient_cancelled: cancelled.get(clinic) ?? 0, unprocessed: unprocessed.get(clinic) ?? 0,
+          attendance_rate: rateData(attendedCount, appointments),
+          visits: visits.get(clinic) ?? 0, treatments: attendedCount,
+          work_minutes: moneyValue(workMinutes.get(clinic) ?? 0), work_hours: ((workMinutes.get(clinic) ?? 0) / 60).toFixed(2),
+          chair_utilization: rateData(occupiedMinutes, capacity),
+          dentist_utilization: rateData(occupiedMinutes, shiftByClinic.get(clinic) ?? 0),
+          _days: dayCount};
+      });
+      const workloadList = [...workload.values()].map(row => ({
+        clinic_id: row.clinic_id, clinic_name: clinicName(row.clinic_id),
+        dentist_id: row.dentist_id, dentist_name: dentistName(row.dentist_id),
+        minutes: row.minutes.toFixed(2), hours: (row.minutes / 60).toFixed(2),
+        visits: row.visits, treatments: row.visits,
+        revenue: moneyValue(row.revenue), material_cost: moneyValue(row.material),
+      })).sort((left, right) => Number(right.minutes) - Number(left.minutes));
+      const chairDetails = clinics.map(row => ({clinic_id: row.clinic_id, clinic_name: row.clinic_name,
+        occupied_minutes: (occupied.get(row.clinic_id) ?? 0).toFixed(0),
+        capacity_minutes: (capacityByClinic.get(row.clinic_id) ?? 0).toFixed(0),
+        active_chairs: chairsByClinic.get(row.clinic_id) ?? 0, utilization: row.chair_utilization}));
+      const dentistDetails = [...workload.values()].map(row => {
+        const dentistDays = daysByClinic.get(row.clinic_id)?.size ?? 0;
+        const dentistShift = dentistDays * 480;
+        return {clinic_id: row.clinic_id, clinic_name: clinicName(row.clinic_id),
+        dentist_id: row.dentist_id, dentist_name: dentistName(row.dentist_id),
+        shift_minutes: dentistShift.toFixed(0),
+        booked_minutes: (bookedByDentist.get(row.clinic_id + "|" + row.dentist_id) ?? 0).toFixed(0),
+        work_minutes: row.minutes.toFixed(0),
+        utilization: rateData(bookedByDentist.get(row.clinic_id + "|" + row.dentist_id) ?? 0, dentistShift)};
+      });
+      const revenueDetails = items.filter(item => Number(item.accrued ?? 0) > 0).map(item => ({
+        clinic_id: item.clinic_id, clinic_name: clinicName(item.clinic_id),
+        dentist_id: item.dentist_id ?? "", dentist_name: dentistName(item.dentist_id ?? "1"),
+        invoice_no: item.invoice_no ?? "", visit_id: item.visit_id ?? "", service_date: item.service_date,
+        amount: moneyValue(Number(item.accrued ?? 0)), accrued: moneyValue(Number(item.accrued ?? 0)),
+      }));
+      const materialDetails = revenueDetails.map(row => ({...row, material_name: "综合耗材", quantity: "1.000",
+        unit_cost: moneyValue(Number(row.amount) * materialRate), amount: moneyValue(Number(row.amount) * materialRate)}));
+      const visitDetails = items.filter(item => attendedStates.has(item.status)).map(item => ({
+        visit_id: item.visit_id ?? "V-" + item.appointment_no, clinic_id: item.clinic_id, clinic_name: clinicName(item.clinic_id),
+        dentist_id: item.dentist_id ?? "", dentist_name: dentistName(item.dentist_id ?? "1"),
+        status: item.status, ended_at: item.service_date + "T12:00:00+08:00",
+      }));
+      const workDetails = visitDetails.map(row => ({work_id: "W-" + row.visit_id, visit_id: row.visit_id,
+        clinic_id: row.clinic_id, clinic_name: row.clinic_name, dentist_id: row.dentist_id, dentist_name: row.dentist_name,
+        started_at: row.ended_at, minutes: "30.00"}));
+      const expenseCategories = [...expenseCategoriesByName].map(([category, amount]) => ({category, amount: moneyValue(amount)}));
+      const report = {
+        operations: {revenue: moneyValue(revenueTotal), net_received: moneyValue(total(net)),
+          material_cost: moneyValue(materialTotal), operating_cost: moneyValue(operatingTotal),
+          net_profit: moneyValue(netProfit), profit_margin: rateData(netProfit, revenueTotal),
+          expense_categories: expenseCategories,
+          expense_periods: [...expensePeriods.values()]},
+        workload: {total_minutes: total(workMinutes).toFixed(0), total_hours: (total(workMinutes) / 60).toFixed(2),
+          dentists: workloadList},
+        resources: {
+          active_chairs: [...chairsByClinic.values()].reduce((sum, value) => sum + value, 0),
+          chair_occupied_minutes: total(occupied).toFixed(0),
+          chair_capacity_minutes: total(capacityByClinic).toFixed(0),
+          chair_utilization: rateData(total(occupied), total(capacityByClinic)),
+          open_chair_days: new Set(items.map(item => item.service_date)).size,
+          dentist_shift_minutes: total(shiftByClinic).toFixed(0),
+          dentist_booked_minutes: total(occupied).toFixed(0),
+          dentist_work_minutes: total(workMinutes).toFixed(0),
+          dentist_utilization: rateData(total(occupied), total(shiftByClinic)),
+          work_utilization: rateData(total(workMinutes), total(shiftByClinic)),
+        },
+        clinics: clinics.map(({_days, ...row}) => row),
+        trend: {granularity, points: [...points.values()].map(point => ({...point,
+          revenue: moneyValue(point.revenue), material_cost: moneyValue(point.material_cost),
+          operating_cost: moneyValue(point.operating_cost), net_profit: moneyValue(point.net_profit),
+          work_minutes: point.work_minutes.toFixed(0)}))},
+        sources: {operations: "合成收入按主单应计，耗材按固定比例估算，登记费用按季度自然日摊入。",
+          workload: "合成牙医实际计时。", resources: "合成牙椅、班次与预约占用。"},
+        details: {revenue: revenueDetails, material_cost: materialDetails, operating_cost: operatingDetails,
+          net_profit: clinics.map(row => ({clinic_id: row.clinic_id, clinic_name: row.clinic_name,
+            revenue: row.revenue, material_cost: row.material_cost, operating_cost: row.operating_cost, net_profit: row.net_profit})),
+          visits: visitDetails, work_minutes: workDetails, workload: workloadList,
+          chair_utilization: chairDetails, dentist_utilization: dentistDetails},
+      };
+      return report;
     }
 
     function dispatch(path:string, method:string, b:Body, options:{queueSearch?:string;actionKey?:string}):unknown {
@@ -756,22 +998,26 @@ export function createSampleWorkspace() {
           && capability("HQ_OPERATIONS_QUERY",branch.clinic_id)).map(branch=>branch.clinic_id);
         const inWindow = (date:string, clinic:string) => selectedClinics.includes(clinic)
           && date >= date_from && date <= date_to;
-        const historical: ReportItem[] = dentist_ids.length ? [] : dailyFacts.flatMap(day=>{
+        const historical: ReportItem[] = dailyFacts.flatMap(day=>{
           const date = "2026-"+day.day;
           if (date >= sampleDate || !inWindow(date,day.clinic)) return [];
+          const doctors = day.clinic === "central" ? ["1","2"] : ["3","13"];
+          const dayTotal = 520 + ((day.day.charCodeAt(3) + day.day.charCodeAt(4) * 3 + (day.clinic === "river" ? 4 : 0)) % 8) * 90;
           return Array.from({length:day.total},(_,i)=>({appointment_no:"ADC-RPT-"+day.clinic+"-"+day.day+"-"+(i+1),
-            clinic_id:day.clinic,service_date:date,
+            clinic_id:day.clinic,dentist_id:doctors[i%doctors.length],service_date:date,minutes:30,
             status:i<day.arrived?"COMPLETED":i<day.arrived+day.unresolved?"CONFIRMED":"NO_SHOW",
-            ...(i===0 && day.net ? {received:day.net,accrued:day.net} : {})}));
+            ...(i<day.arrived ? {received:dayTotal/day.arrived,accrued:dayTotal/day.arrived} : {})}));
         });
-        const current: ReportItem[] = previewAppointments.filter(row=>inWindow(row.date,row.clinic)
-          && (!dentist_ids.length || dentist_ids.includes(doctorId(row)))).map(row=>{
+        const current: ReportItem[] = previewAppointments.filter(row=>inWindow(row.date,row.clinic)).map(row=>{
           const bill = row.invoice ? bills[row.invoice] : undefined;
-          return {appointment_no:row.id,clinic_id:row.clinic,dentist_id:doctorId(row),service_date:row.date,
+          return {appointment_no:row.id,clinic_id:row.clinic,dentist_id:doctorId(row),service_date:row.date,minutes:row.minutes ?? 30,
             status:appointmentStates[row.status],visit_id:clinical.visitIdForAppointment(row.id),
             ...(bill ? {invoice_no:row.invoice,accrued:bill.due,received:bill.received,refunded:bill.refunded,outstanding:bill.outstanding} : {})};
         });
-        const items = [...historical,...current];
+        const allItems = [...historical,...current];
+        const items = dentist_ids.length ? allItems.filter(item => dentist_ids.includes(item.dentist_id ?? "")) : allItems;
+        const operating = operatingMetrics(items, allItems, date_from, date_to, selectedClinics, dentist_ids);
+        const {details: operatingDetails, ...operatingReport} = operating;
         const count = (rows:ReportItem[], states:string[]) => rows.filter(item=>states.includes(item.status)).length;
         const counts = (rows:ReportItem[]) => ({attended:count(rows,["COMPLETED","IN_TREATMENT"]),
           unprocessed:count(rows,["CONFIRMED","CHECKED_IN"]), no_show:count(rows,["NO_SHOW"]),
@@ -783,7 +1029,7 @@ export function createSampleWorkspace() {
           value:denominator?(numerator/denominator).toFixed(5):null,availability:denominator?"AVAILABLE":"NOT_APPLICABLE"});
         const report_token=id();
         const asOf = at(date_to,"20:00");
-        reports.set(report_token,{items,asOf});
+        reports.set(report_token,{items,asOf,details:operatingDetails});
         if(reports.size>100) reports.delete(reports.keys().next().value!);
         return {date_from,date_to,as_of:asOf,report_token,scope:{clinic_ids:selectedClinics,dentist_ids},
           appointments:{...fact,denominator:items.length,attendance_rate:rate(fact.attended,items.length),
@@ -797,8 +1043,10 @@ export function createSampleWorkspace() {
             const row=confirmed(revisions.get(p.period_id)??[]);
             return row ? [{...p,revision_no:row.revision_no,company:row.company}] : [];
           }),
+          ...operatingReport,
           sources:{appointments:"合成统计",clinical:"合成接诊",coverage:"合成计费项目",
-            financial:"合成已确认收退",skills:"合成资质",performance:"合成确认版"},
+            financial:"合成已确认收退",skills:"合成资质",performance:"合成确认版",
+            ...operatingReport.sources},
         };
       }
       if(route==="/reports/operations/details"){
@@ -806,6 +1054,13 @@ export function createSampleWorkspace() {
         const report=reports.get(q.get("report_token")??"");
         if(!report) problem(404,"请重新查询经营报表。");
         const metric=q.get("metric")??"";
+        if (report.details?.[metric]) {
+          const rows = report.details[metric].filter(row => wanted(q.get("clinic_id"), String(row.clinic_id ?? ""))
+            && capability("HQ_OPERATIONS_QUERY", String(row.clinic_id ?? "")));
+          const cursor=Number(q.get("cursor")??"0");
+          return {items:rows.slice(cursor,cursor+20),total:rows.length,as_of:report.asOf,
+            next_cursor:cursor+20<rows.length?String(cursor+20):null};
+        }
         const state:Record<string,string[]> = {unprocessed:["CONFIRMED","CHECKED_IN"], no_show:["NO_SHOW"],
           patient_cancelled:["CANCELLED"], clinic_cancelled:[], attended:["COMPLETED","IN_TREATMENT"],
           actual_starts:["COMPLETED","IN_TREATMENT"], normal_completions:["COMPLETED"], actual_treatments:["COMPLETED"],
