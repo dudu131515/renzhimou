@@ -7,7 +7,7 @@
 | 课程报告 | [Word](../1602240102%20任志谋.docx) · [PDF](../1602240102%20任志谋.pdf)。同版共 71 页，保留正文结构、设计图及附录 B。 |
 | 系统源码 | [完整源码目录](../ADC/) · [开发提交 237a2c1](https://github.com/dudu131515/adc-dental-chain-test/commit/237a2c1db10098ac9d694035b41de713378ef808)。 |
 | 公开管理端 | [打开网站](https://dudu131515.github.io/adc-demo/) · [发布提交 02c9816](https://github.com/dudu131515/adc-demo/commit/02c981635cb9141d3f9a6f9030061edb4d4d62a3)。正式和演示模式由同一 React 源码构建，公开模式使用虚构业务数据、模拟资金和示例 AI。 |
-| 双端实操视频 | [1080P 视频](<../小程序备案中（网站ICP备案未完成）/ADC 完整系统实操演示.mp4>)，17 分 11 秒。含双端预约、排班、诊疗、收费、绩效、知识库和正式模式 DeepSeek 连续分析。 |
+| 双端实操视频 | [1080P 视频](<../ADC 完整系统实操演示.mp4>)，17 分 11 秒。含双端预约、排班、诊疗、收费、绩效、知识库和正式模式 DeepSeek 连续分析。 |
 | 体验说明 | [网站、合成账号和小程序导入](../体验与使用说明.md) · [原生小程序启动说明](../ADC/mini-program/README.md)。 |
 | 需求对应 | [完整系统规约](../ADC/specs/001-adc-system/spec.md) · [用例与实现对应](../ADC/docs/verification/adc-submission-mapping.md)。 |
 

@@ -59,4 +59,4 @@
 
 实际 DeepSeek 网络调用待配置专用合成环境。GitHub 连接返回当前账号停用，待恢复或使用有权限的账号。网站公网 ICP 和受邀微信真机待现场验收。
 
-[文档映射](adc-submission-mapping.md) · [代码审查及修复](adc-code-review.md#2026-11-26-双端补充审查) · [补充演示视频](<../../小程序备案中（网站ICP备案未完成）/ADC 双端演示补充.mp4>)
+[文档映射](adc-submission-mapping.md) · [代码审查及修复](adc-code-review.md#2026-11-26-双端补充审查) · [补充演示视频](<../../../archive/旧演示视频/ADC 双端演示补充.mp4>)
