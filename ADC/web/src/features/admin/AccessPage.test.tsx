@@ -18,7 +18,7 @@ const directory = {
   roles: [{ role_code: "FRONT_DESK", role_name: "诊所前台" }],
   employees: [{
     employee_id: "9", employee_no: "SYN-9", full_name: "合成员工", employee_status: "ACTIVE", account_status: "ACTIVE",
-    can_manage_account: true, can_manage_grants: true, grants: [],
+    job_code: "FRONT_DESK", can_manage_account: true, can_manage_grants: true, grants: [],
   }],
 };
 
@@ -185,7 +185,7 @@ test("grant recovery keeps the operation key and reloads the result after a succ
   render(<AccessPage {...admin} />);
   fireEvent.click(await screen.findByRole("button", { name: "合成员工" }));
   fireEvent.change(screen.getByLabelText("授权门店"), { target: { value: "20" } });
-  fireEvent.change(screen.getByLabelText("功能权限"), { target: { value: "FRONT_DESK" } });
+  expect(screen.queryByLabelText("功能权限", { exact: true })).toBeNull();
   fireEvent.change(screen.getByLabelText("授权变更原因"), { target: { value: "合成排班" } });
   fireEvent.click(screen.getByRole("button", { name: "授予权限" }));
   fireEvent.click(await screen.findByRole("button", { name: "核对原办理结果" }));

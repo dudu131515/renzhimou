@@ -106,7 +106,7 @@ export function createSampleMasterData({branches,employees,resources,qualificati
     const read=method==="GET";
     const employeeRoute=route.match(/^\/admin\/access\/employees(?:\/([^/]+)\/account)?$/);
     if (employeeRoute && method==="POST") {
-      if (!actor.admin) fail(403,"当前样例身份无权维护员工。");
+      if (!actor.admin) fail(403,"当前账号无权维护员工。");
       if (employeeRoute[1]) {
         const employee=record(employees,row=>row.employee_id===employeeRoute[1],"找不到员工。");
         if (employee.account_status) fail(409,"该员工已有登录账号。");
@@ -133,7 +133,7 @@ export function createSampleMasterData({branches,employees,resources,qualificati
     const routeParts=route.match(/^\/admin\/(clinics|qualifications|dentist-qualifications|chairs|materials)(?:\/([^/]+))?(\/costs)?$/);
     if (!routeParts) return undefined;
     const [,area,target,isCosts]=routeParts;
-    if (!(actor.admin || (actor.catalog && area!=="clinics"))) fail(403,"当前样例身份无权维护该资料。");
+    if (!(actor.admin || (actor.catalog && area!=="clinics"))) fail(403,"当前账号无权维护该资料。");
     if (area==="clinics") {
       if (read) return {items:branches};
       const prior=target ? branch(target) : undefined;
@@ -154,7 +154,7 @@ export function createSampleMasterData({branches,employees,resources,qualificati
         qualification_name:required(draft.qualification_name,"资质名称")});
     }
     if (area==="dentist-qualifications") {
-      const dentists=employees.filter(row=>row.job_code==="DENTIST" || row.grants.some(grant=>grant.role_code==="DENTIST"))
+      const dentists=employees.filter(row=>row.job_code==="DENTIST" && row.employee_status==="ACTIVE")
         .map(({employee_id,employee_no,full_name})=>({employee_id,employee_no,full_name}));
       function view(row:Credential) {
         const qualification=qualifications.find(item=>item.qualification_id===row.qualification_id);

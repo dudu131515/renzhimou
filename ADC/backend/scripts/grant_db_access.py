@@ -37,7 +37,23 @@ def protect_deployment_identity(cursor):
             IF NOT EXISTS (
                 SELECT 1 FROM pg_class WHERE oid = TG_RELID AND pg_has_role(relowner, 'USAGE')
             ) THEN
-                IF TG_TABLE_NAME = 'employee_role' THEN
+                IF TG_TABLE_NAME = 'employee' THEN
+                    IF OLD.job_code IS DISTINCT FROM NEW.job_code AND EXISTS (
+                        SELECT 1 FROM employee_role er JOIN app_role ar ON ar.role_id = er.role_id
+                        WHERE er.employee_id = OLD.employee_id AND (
+                            ar.role_code IN ('HQ_ACCESS_ADMIN', 'HQ_PERFORMANCE_CALCULATE', 'HQ_PERFORMANCE_REVIEW', 'HQ_PERFORMANCE_CONFIRM')
+                            OR (ar.role_code IN ('HQ_SCHEDULER', 'HQ_CATALOG', 'HQ_OPERATIONS_QUERY') AND er.scope_clinic_id IS NULL)
+                        )
+                    ) AND (
+                        OLD.job_code IS NOT NULL OR NEW.job_code IS DISTINCT FROM 'HEADQUARTERS' OR EXISTS (
+                            SELECT 1 FROM employee_role er JOIN app_role ar ON ar.role_id = er.role_id
+                            WHERE er.employee_id = OLD.employee_id AND er.scope_clinic_id IS NOT NULL
+                              AND ar.role_code IN ('FRONT_DESK', 'DENTIST', 'CLINIC_MANAGER')
+                        )
+                    ) THEN
+                        RAISE EXCEPTION 'This staff job is managed by deployment' USING ERRCODE = '42501';
+                    END IF;
+                ELSIF TG_TABLE_NAME = 'employee_role' THEN
                     IF TG_OP = 'DELETE' THEN
                         role_key := OLD.role_id;
                         clinic_key := OLD.scope_clinic_id;
@@ -83,6 +99,11 @@ def protect_deployment_identity(cursor):
     cursor.execute("DROP TRIGGER IF EXISTS adc_guard_account_changes ON public.user_account")
     cursor.execute(
         "CREATE TRIGGER adc_guard_account_changes BEFORE INSERT OR UPDATE OF status ON public.user_account "
+        "FOR EACH ROW EXECUTE FUNCTION public.adc_guard_identity_changes()"
+    )
+    cursor.execute("DROP TRIGGER IF EXISTS adc_guard_employee_job_changes ON public.employee")
+    cursor.execute(
+        "CREATE TRIGGER adc_guard_employee_job_changes BEFORE UPDATE OF job_code ON public.employee "
         "FOR EACH ROW EXECUTE FUNCTION public.adc_guard_identity_changes()"
     )
 
@@ -133,6 +154,14 @@ def configure_access(cursor, layer, application_role):
         cursor.execute(
             sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON django_session, adc_report_snapshot TO {}").format(role)
         )
+        for name in ("adc_knowledge_document", "adc_knowledge_chunk", "adc_assistant_conversation", "adc_assistant_message"):
+            cursor.execute("SELECT to_regclass(%s), CASE WHEN to_regclass(%s) IS NOT NULL THEN pg_get_serial_sequence(%s, 'id') END",
+                           [name, name, name])
+            table, sequence = cursor.fetchone()
+            if table:
+                cursor.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {} TO {}").format(sql.Identifier(name), role))
+            if sequence:
+                cursor.execute(sql.SQL("GRANT USAGE ON SEQUENCE {} TO {}").format(sql.Identifier(*sequence.split(".")), role))
         return
 
     cursor.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}").format(role))

@@ -1,11 +1,18 @@
+from datetime import timedelta
+
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import DatabaseError
 from django.contrib.auth.hashers import make_password
 from django.db import connection, transaction
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 
-from adc.identity.models import AppRole, AuditLog, Clinic, Employee, EmployeeRole, UserAccount
+from adc.booking.models import Appointment, DepositPayment, SlotClaim
+from adc.catalog.models import TreatmentType
+from adc.clinical.models import Visit
+from adc.identity.models import AppRole, AuditLog, Clinic, Employee, EmployeeRole, Patient, UserAccount
+from adc.scheduling.models import Shift
 from scripts.grant_db_access import configure_access
 
 
@@ -87,7 +94,7 @@ class AdminAccessTests(TestCase):
         self.assertEqual(
             set(target), {"employee_id", "employee_no", "full_name", "employee_status", "account_status",
                           "can_manage_account", "can_manage_grants", "can_manage_profile", "grants", "permissions",
-                          "job_code", "home_clinic"},
+                          "job_code", "effective_job_code", "home_clinic"},
         )
         self.assertTrue(target["can_manage_account"])
         self.assertFalse(employees[str(self.protected.employee_id)]["can_manage_account"])
@@ -107,7 +114,7 @@ class AdminAccessTests(TestCase):
         self.assertEqual(me["role_clinic_ids"], {"HQ_ACCESS_ADMIN": None})
         self.assertEqual(me["clinics"], [])
 
-    def test_employee_profile_is_independent_of_grants_and_audited(self):
+    def test_employee_profile_limits_extra_scope_to_the_current_job_and_is_audited(self):
         directory = self.staff.get(ACCESS).json()["data"]["employees"]
         employee = next(row for row in directory if row["employee_id"] == str(self.target.employee_id))
         self.assertIsNone(employee["job_code"])
@@ -118,15 +125,79 @@ class AdminAccessTests(TestCase):
                                                        HTTP_IDEMPOTENCY_KEY="forbidden").status_code, 403)
         changed = self.staff.post(profile_url, body, content_type="application/json", HTTP_IDEMPOTENCY_KEY="profile-one")
         self.assertEqual(changed.status_code, 200, changed.content)
-        self.assertEqual(self.change_grant(role="CLINIC_MANAGER").status_code, 200)
+        self.assertEqual(self.change_grant(role="CLINIC_MANAGER").status_code, 403)
+        self.assertEqual(self.change_grant().status_code, 200)
         me = self.sign_in(self.target).get("/api/v1/auth/me").json()["data"]
         self.assertEqual(me["job_code"], "FRONT_DESK")
         self.assertEqual(me["home_clinic"]["clinic_id"], str(self.clinic.pk))
-        self.assertEqual(me["role_clinic_ids"]["CLINIC_MANAGER"], [str(self.other_clinic.pk)])
+        self.assertEqual(me["role_clinic_ids"], {"FRONT_DESK": [str(self.clinic.pk), str(self.other_clinic.pk)]})
         self.assertNotIn("HQ_ACCESS_ADMIN", me["capabilities"])
         events = self.staff.get(f"{ACCESS}/employees/{self.target.employee_id}/history").json()["data"]["items"]
         self.assertEqual(events[1]["action"], "EMPLOYEE_PROFILE_CHANGED")
         self.assertEqual(events[1]["after"]["reason"], "核对入职资料")
+
+    def test_job_change_removes_old_access_and_preserves_generated_home_scope(self):
+        Employee.objects.filter(pk=self.target.employee_id).update(job_code="FRONT_DESK", home_clinic=self.clinic)
+        target = self.sign_in(self.target)
+        profile = f"{ACCESS}/employees/{self.target.employee_id}/profile"
+        moved = self.staff.post(profile, {
+            "job_code": "CLINIC_MANAGER", "home_clinic_id": self.other_clinic.pk,
+            "expected_job_code": "FRONT_DESK", "expected_home_clinic_id": self.clinic.pk, "reason": "合成岗位调动",
+        }, content_type="application/json", HTTP_IDEMPOTENCY_KEY="job-move")
+        self.assertEqual(moved.status_code, 200, moved.content)
+        self.assertEqual(target.get("/api/v1/auth/me").json()["data"]["role_clinic_ids"], {
+            "CLINIC_MANAGER": [str(self.other_clinic.pk)],
+        })
+        self.assertFalse(EmployeeRole.objects.filter(employee=self.target.employee, role=self.front).exists())
+
+    def test_published_shift_blocks_scope_revocation_through_web_and_deployment(self):
+        employee = self.target.employee
+        employee.job_code, employee.home_clinic = Employee.Job.DENTIST, self.clinic
+        employee.save(update_fields=["job_code", "home_clinic"])
+        EmployeeRole.objects.create(employee=employee, role=AppRole.objects.get(role_code="DENTIST"), scope_clinic=self.other_clinic)
+        now = timezone.now()
+        shift = Shift.objects.create(clinic=self.other_clinic, dentist=employee, status="PUBLISHED",
+                                     start_at=now + timedelta(days=1), end_at=now + timedelta(days=1, hours=2))
+        response = self.change_grant(role="DENTIST", expected=True, granted=False)
+        self.assertEqual(response.status_code, 409, response.content)
+        with self.assertRaises(CommandError):
+            call_command("configure_adc_scope", employee.employee_no, "DENTIST", clinic_no=self.other_clinic.clinic_no, revoke=True)
+        shift.status = "CANCELLED"
+        shift.save(update_fields=["status"])
+        self.assertEqual(self.change_grant(role="DENTIST", expected=True, granted=False).status_code, 200)
+
+    def test_formal_care_blocks_job_change_after_the_published_shift_ends(self):
+        employee = self.target.employee
+        employee.job_code, employee.home_clinic = Employee.Job.DENTIST, self.clinic
+        employee.save(update_fields=["job_code", "home_clinic"])
+        now = timezone.now()
+        shift = Shift.objects.create(clinic=self.clinic, dentist=employee, status="PUBLISHED",
+                                     start_at=now - timedelta(hours=2), end_at=now - timedelta(hours=1))
+        patient = Patient.objects.create(patient_no="ACCESS-P", full_name="合成患者", birth_date="1990-01-01",
+                                         billing_address="合成地址", phone="00000000000", emergency_name="合成联系人",
+                                         emergency_phone="00000000000")
+        treatment = TreatmentType.objects.create(treatment_code="ACCESS-T", treatment_name="合成检查", standard_unit="次")
+        claim = SlotClaim.objects.create(clinic=self.clinic, dentist=employee, patient=patient, shift=shift,
+                                         requested_treatment_type=treatment, start_at=shift.start_at, end_at=shift.end_at,
+                                         status="CONFIRMED")
+        deposit = DepositPayment.objects.create(claim=claim, status="PAID", paid_at=now)
+        appointment = Appointment.objects.create(claim=claim, deposit=deposit, status="CONFIRMED", appointment_no="ACCESS-APT")
+        profile = f"{ACCESS}/employees/{employee.pk}/profile"
+        job_change = {"job_code": "FRONT_DESK", "home_clinic_id": self.clinic.pk, "expected_job_code": "DENTIST",
+                      "expected_home_clinic_id": self.clinic.pk, "reason": "合成岗位调动"}
+        denied = self.staff.post(profile, job_change, content_type="application/json", HTTP_IDEMPOTENCY_KEY="dentist-transfer")
+        self.assertEqual(denied.status_code, 409, denied.content)
+        appointment.status, appointment.is_attended = "IN_TREATMENT", True
+        appointment.save(update_fields=["status", "is_attended"])
+        visit = Visit.objects.create(appointment=appointment, main_dentist=employee, started_at=now, status="IN_PROGRESS")
+        denied = self.staff.post(profile, job_change, content_type="application/json", HTTP_IDEMPOTENCY_KEY="dentist-transfer")
+        self.assertEqual(denied.status_code, 409, denied.content)
+        visit.status, visit.ended_at = "COMPLETED", now + timedelta(minutes=1)
+        visit.save(update_fields=["status", "ended_at"])
+        appointment.status = "COMPLETED"
+        appointment.save(update_fields=["status"])
+        accepted = self.staff.post(profile, job_change, content_type="application/json", HTTP_IDEMPOTENCY_KEY="dentist-transfer")
+        self.assertEqual(accepted.status_code, 200, accepted.content)
 
     def test_scoped_admin_and_ordinary_employee_cannot_administer_other_clinics(self):
         other = self.sign_in(self.target)
@@ -243,6 +314,9 @@ class AdminAccessTests(TestCase):
         with self.assertRaises(CommandError):
             call_command("configure_adc_scope", self.admin.employee.employee_no, "HQ_ACCESS_ADMIN", revoke=True)
         self.assertEqual(self.staff.get(ACCESS).status_code, 200)
+        with self.assertRaises(CommandError):
+            call_command("configure_adc_scope", self.target.employee.employee_no, "HQ_ACCESS_ADMIN")
+        Employee.objects.filter(pk=self.target.employee_id).update(job_code="HEADQUARTERS")
         call_command("configure_adc_scope", self.target.employee.employee_no, "HQ_ACCESS_ADMIN")
         call_command("configure_adc_scope", self.admin.employee.employee_no, "HQ_ACCESS_ADMIN", revoke=True)
         self.assertEqual(self.staff.get(ACCESS).status_code, 403)
@@ -257,6 +331,8 @@ class AdminAccessTests(TestCase):
                 ("DELETE FROM employee_role WHERE employee_id = %s AND role_id = %s",
                  [self.admin.employee_id, self.office.pk]),
                 ("UPDATE user_account SET status = %s WHERE id = %s", ["INACTIVE", self.admin.pk]),
+                ("UPDATE employee SET job_code = %s, home_clinic_id = %s WHERE employee_id = %s",
+                 ["FRONT_DESK", self.clinic.pk, self.admin.employee_id]),
             ):
                 with self.assertRaises(DatabaseError), transaction.atomic():
                     cursor.execute(statement, arguments)

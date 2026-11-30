@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import { ActionFeedback } from "../../shared/ActionFeedback";
 import type { WorkArea } from "../../shared/AppShell";
 import { useAction } from "../../shared/useAction";
-import { hasAccessAdministration, hasResourceAdministration, homeLabel, jobLabel, jobLabels, roleNames, type JobCode, type StaffProfile } from "../../shared/navigation";
+import { capabilityMatchesJob, hasAccessAdministration, hasResourceAdministration, homeLabel, jobLabel, jobLabels, roleNames, type JobCode, type StaffProfile } from "../../shared/navigation";
 import { dateTime } from "../../shared/format";
 import { useRead } from "../../shared/useRead";
 import "../schedule/schedule.css";
@@ -21,6 +21,7 @@ type Employee = StaffProfile & {
   full_name: string;
   employee_status: string;
   account_status: string | null;
+  effective_job_code?: JobCode | null;
   can_manage_account: boolean;
   can_manage_grants: boolean;
   can_manage_profile: boolean;
@@ -108,10 +109,18 @@ function EmployeeEditor({ employee, directory, disabled, change }: {
   const [job, setJob] = useState<JobCode | "">(employee.job_code ?? "");
   const [home, setHome] = useState(employee.home_clinic?.clinic_id ?? "");
   const [profileReason, setProfileReason] = useState("");
+  const effectiveJob = employee.effective_job_code ?? employee.job_code;
+  const homeId = employee.home_clinic?.clinic_id;
+  const assignableRoles = directory.roles.filter(role => capabilityMatchesJob(effectiveJob, role.role_code));
+  const availableRoles = directory.roles.filter(role => (assignableRoles.includes(role) && clinicId !== homeId) ||
+    employee.grants.some(grant => grant.clinic_id === clinicId && grant.role_code === role.role_code));
+  const selectedRole = availableRoles.some(role => role.role_code === roleCode) ? roleCode
+    : availableRoles.length === 1 ? availableRoles[0].role_code : "";
+  const canAddGrant = assignableRoles.some(role => role.role_code === selectedRole) && clinicId !== homeId;
   const homeClinicId = job === "HEADQUARTERS" ? null : home || null;
   const profileChanged = job !== employee.job_code || homeClinicId !== (employee.home_clinic?.clinic_id ?? null);
   const activeGrantClinic = directory.clinics.some(clinic => clinic.clinic_id === clinicId && clinic.status === "ACTIVE");
-  const granted = employee.grants.some(grant => grant.clinic_id === clinicId && grant.role_code === roleCode);
+  const granted = employee.grants.some(grant => grant.clinic_id === clinicId && grant.role_code === selectedRole);
   const inactive = employee.account_status === "INACTIVE";
 
   function updateProfile(event: FormEvent<HTMLFormElement>) {
@@ -126,7 +135,7 @@ function EmployeeEditor({ employee, directory, disabled, change }: {
   function updateGrant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     change("grants", {
-      clinic_id: clinicId, role_code: roleCode, expected_granted: granted, granted: !granted,
+      clinic_id: clinicId, role_code: selectedRole, expected_granted: granted, granted: !granted,
       reason: grantReason.trim(),
     }, "门店授权已更新。");
   }
@@ -142,8 +151,8 @@ function EmployeeEditor({ employee, directory, disabled, change }: {
   return <section className="catalog-panel" aria-labelledby="employee-access-heading">
     <h2 id="employee-access-heading">员工档案</h2>
     <dl className="inline-facts" aria-label="员工档案">
-      <div><dt>所属岗位</dt><dd>{jobLabel(employee.job_code)}</dd></div>
-      <div><dt>所属机构</dt><dd>{homeLabel(employee)}</dd></div>
+      <div><dt>所属岗位</dt><dd>{jobLabel(effectiveJob)}</dd></div>
+      <div><dt>所属机构</dt><dd>{homeLabel({ ...employee, job_code: effectiveJob })}</dd></div>
       <div><dt>员工状态</dt><dd>{statusLabel(employee.employee_status)}</dd></div>
       <div><dt>账号状态</dt><dd>{statusLabel(employee.account_status)}</dd></div>
     </dl>
@@ -171,26 +180,34 @@ function EmployeeEditor({ employee, directory, disabled, change }: {
       <h3>功能权限与授权范围</h3>
       {(employee.permissions ?? employee.grants).length ? <ul className="compact-list">
         {(employee.permissions ?? employee.grants).map(grant => <li key={grant.role_code + ":" + grant.clinic_id}>
-          <strong>{directory.roles.find(role => role.role_code === grant.role_code)?.role_name ?? roleNames[grant.role_code] ?? grant.role_code}</strong>
+          <strong>{roleNames[grant.role_code] ?? grant.role_code}</strong>
           <span>{grant.clinic_id ? directory.clinics.find(clinic => clinic.clinic_id === grant.clinic_id)?.name ?? grant.clinic_id
             : grant.role_code === "HQ_ACCESS_ADMIN" ? "全局管理" : "全部门店"}</span>
+          {grant.clinic_id === homeId && grant.role_code === effectiveJob && <small>岗位基础权限</small>}
           {"managed_by_deployment" in grant && grant.managed_by_deployment === true && <small>部署维护</small>}
         </li>)}
       </ul> : <p className="muted">尚未授予功能权限。</p>}
-      {employee.can_manage_grants && <form className="catalog-form" onSubmit={updateGrant}>
-        <label>授权门店<select required value={clinicId} disabled={disabled} onChange={event => setClinicId(event.target.value)}>
+      {employee.can_manage_grants && (assignableRoles.length > 0 || employee.grants.length > 0) &&
+        <form className="catalog-form" onSubmit={updateGrant}>
+        <label>授权门店<select required value={clinicId} disabled={disabled} onChange={event => {
+          setClinicId(event.target.value);
+          setRoleCode("");
+        }}>
           <option value="">选择门店</option>
-          {directory.clinics.map(clinic => <option key={clinic.clinic_id} value={clinic.clinic_id}>
+          {directory.clinics.filter(clinic => clinic.clinic_id !== homeId || employee.grants.some(grant => grant.clinic_id === homeId))
+            .map(clinic => <option key={clinic.clinic_id} value={clinic.clinic_id}>
             {clinic.name}（{clinic.clinic_no}）{clinic.status === "INACTIVE" ? " · 已停用" : ""}
           </option>)}
         </select></label>
-        <label>功能权限<select required value={roleCode} disabled={disabled} onChange={event => setRoleCode(event.target.value)}>
+        {(effectiveJob === "HEADQUARTERS" || availableRoles.length > 1) &&
+          <label>功能权限<select required value={selectedRole} disabled={disabled} onChange={event => setRoleCode(event.target.value)}>
           <option value="">选择功能权限</option>
-          {directory.roles.map(role => <option key={role.role_code} value={role.role_code}>{role.role_name}</option>)}
-        </select></label>
+          {availableRoles.map(role => <option key={role.role_code} value={role.role_code}>{roleNames[role.role_code] ?? role.role_name}</option>)}
+        </select></label>}
         <label>授权变更原因<input required maxLength={500} value={grantReason} disabled={disabled}
           onChange={event => setGrantReason(event.target.value)} /></label>
-        <button className="button primary" disabled={disabled || !clinicId || !roleCode || (!granted && !activeGrantClinic) || !grantReason.trim()}>
+        <button className="button primary" disabled={disabled || !clinicId || !selectedRole ||
+          (!granted && (!activeGrantClinic || !canAddGrant)) || !grantReason.trim()}>
           {granted ? "撤销权限" : "授予权限"}
         </button>
       </form>}
@@ -241,10 +258,10 @@ function EmployeeAccess() {
   const history = useRead<{items: AccessEvent[]}>(employee ? "/admin/access/employees/" + employee.employee_id + "/history" : undefined, revision);
   const visible = directory?.employees.filter(row =>
     matches(query, row.full_name, row.employee_no)
-    && (!jobFilter || (row.job_code ?? "UNSET") === jobFilter)
+    && (!jobFilter || (row.effective_job_code ?? row.job_code ?? "UNSET") === jobFilter)
     && (!grantFilter || (row.permissions ?? row.grants).some(grant => grant.role_code === grantFilter))
     && (!accountFilter || (row.account_status ?? "UNCONFIGURED") === accountFilter)
-    && (!clinicFilter || (row.home_clinic?.clinic_id ?? (row.job_code === "HEADQUARTERS" ? "HQ" : "UNSET")) === clinicFilter),
+    && (!clinicFilter || (row.home_clinic?.clinic_id ?? ((row.effective_job_code ?? row.job_code) === "HEADQUARTERS" ? "HQ" : "UNSET")) === clinicFilter),
   ) ?? [];
 
   function reload() {
@@ -286,7 +303,7 @@ function EmployeeAccess() {
     if (event.action === "EMPLOYEE_ACCOUNT_CREATED") return "配置登录账号";
     if (event.action === "EMPLOYEE_SCOPE_CHANGED") {
       const role = directory?.roles.find(row => row.role_code === event.after.role_code);
-      return (event.after.granted ? "授予" : "撤销") + " · " + (role?.role_name ?? event.after.role_code);
+      return (event.after.granted ? "授予" : "撤销") + " · " + (roleNames[event.after.role_code ?? ""] ?? role?.role_name ?? event.after.role_code);
     }
     if (event.action === "EMPLOYEE_PROFILE_CHANGED") {
       return "岗位资料 · " + jobLabel(event.before.job_code) + " → " + jobLabel(event.after.job_code);
@@ -333,7 +350,8 @@ function EmployeeAccess() {
             { label: "工号", cell: row => row.employee_no },
             { label: "姓名", rowHeader: true, cell: row => <button className="catalog-link" type="button" disabled={waiting}
               aria-haspopup="dialog" onClick={() => { setEmployeeId(row.employee_id); setNotice(""); }}>{row.full_name}</button> },
-            { label: "所属岗位", cell: row => jobLabel(row.job_code) }, { label: "所属机构", cell: row => homeLabel(row) },
+            { label: "所属岗位", cell: row => jobLabel(row.effective_job_code ?? row.job_code) },
+            { label: "所属机构", cell: row => homeLabel({ ...row, job_code: row.effective_job_code ?? row.job_code }) },
             { label: "员工状态", cell: row => <Status value={row.employee_status} /> },
             { label: "账号状态", cell: row => <Status value={row.account_status} /> },
           ]} />

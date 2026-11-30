@@ -9,7 +9,6 @@ from django.utils import timezone
 from adc.booking.models import Appointment, DepositPayment, DepositRefund, SlotClaim
 from adc.catalog.models import TreatmentPrice, TreatmentType
 from adc.clinical.models import Material, PatientAllergy, TreatmentItem, Visit
-from adc.identity.models import AppRole, EmployeeRole, UserAccount
 from adc.scheduling.models import DentalChair, Shift
 from tests.fixtures.scenarios import load_synthetic_base
 
@@ -25,7 +24,7 @@ class ClinicalContractTests(TestCase):
         password = "clinical-synthetic-password"
         hashed = make_password(password)
         config = override_settings(ADC_STAFF_PASSWORD_HASHES={
-            "demo.front-a": hashed, "demo.dentist": hashed, "demo.front-b": hashed,
+            "demo.front-a": hashed, "demo.dentist": hashed, "demo.front-b": hashed, "demo.catalog": hashed,
         })
         config.enable()
         self.addCleanup(config.disable)
@@ -233,16 +232,14 @@ class ClinicalContractTests(TestCase):
         self.assertNotIn("materials", self.front.get(route).json()["data"])
 
     def test_managed_material_cost_and_unit_are_preserved_after_change(self):
-        actor = UserAccount.objects.get(login_identity="demo.front-a")
-        role, _ = AppRole.objects.get_or_create(role_code="HQ_ACCESS_ADMIN", defaults={"role_name": "权限管理"})
-        EmployeeRole.objects.create(employee_id=actor.employee_id, role=role)
+        catalog = self.sign_in("catalog", "clinical-synthetic-password")
         admin_route = "/api/v1/admin/materials"
-        material = self.front.post(admin_route, {
+        material = catalog.post(admin_route, {
             "material_code": "MANAGED-MATERIAL", "material_name": "旧耗材名称", "standard_unit": "份",
         }, content_type="application/json")
         self.assertEqual(material.status_code, 201, material.content)
         material_id = material.json()["data"]["material_id"]
-        cost = self.front.post(f"{admin_route}/{material_id}/costs", {
+        cost = catalog.post(f"{admin_route}/{material_id}/costs", {
             "unit_cost": "7.00", "effective_from": timezone.localdate().isoformat(),
         }, content_type="application/json")
         self.assertEqual(cost.status_code, 201, cost.content)
@@ -258,7 +255,7 @@ class ClinicalContractTests(TestCase):
             "materials": [{"material_id": material_id, "quantity": "1.250", "cost_evidence_ref": reference}],
         }, content_type="application/json", HTTP_IDEMPOTENCY_KEY="managed-material")
         self.assertEqual(saved.status_code, 201, saved.content)
-        edited = self.front.patch(f"{admin_route}/{material_id}", {
+        edited = catalog.patch(f"{admin_route}/{material_id}", {
             "material_name": "新耗材名称", "standard_unit": "件", "status": "INACTIVE",
         }, content_type="application/json")
         self.assertEqual(edited.status_code, 200, edited.content)

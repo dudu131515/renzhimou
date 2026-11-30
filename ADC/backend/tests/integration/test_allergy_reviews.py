@@ -8,7 +8,7 @@ from django.utils import timezone
 from adc.booking.models import Appointment, AppointmentChange, DepositPayment, SlotClaim
 from adc.catalog.models import TreatmentType
 from adc.clinical.models import PatientAllergy, Visit
-from adc.identity.models import AuditLog, EmployeeRole
+from adc.identity.models import AuditLog, Employee, EmployeeRole
 from adc.scheduling.models import Shift
 from tests.fixtures.scenarios import load_synthetic_base
 
@@ -174,7 +174,7 @@ class AllergyReviewTests(TestCase):
         visit = self.start()
         entry = [{"allergen": "合成敏感原"}]
         front = self.login("front-a")
-        EmployeeRole.objects.create(employee_id=4, scope_clinic_id=1, role_id=1)
+        Employee.objects.filter(pk=4).update(job_code=Employee.Job.DENTIST, home_clinic_id=1)
         other = self.login("manager-a")
         for role, client, denied in [("front", front, 403), ("other", other, 404)]:
             self.review(first["review_id"], "KNOWN", entry, role, client=client, expected=denied)

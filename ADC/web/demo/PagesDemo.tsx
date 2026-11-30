@@ -2,8 +2,10 @@ import { useMemo, useState } from "react";
 import { StaffApp } from "../src/StaffApp";
 import { ApiTransport } from "../src/shared/ApiTransport";
 import { advanceSession, ApiError, captureScope, type request } from "../src/shared/api";
+import { jobLabels } from "../src/shared/navigation";
 import { createWorkspaceRouter, WorkspaceRuntime } from "../src/shared/WorkspaceRuntime";
-import { createSampleWorkspace, sampleRoles, sampleTime, type SampleRole } from "./sampleWorkspace";
+import { createSampleWorkspace, sampleRoles, sampleTime } from "./sampleWorkspace";
+import { createSampleAdvisor, sampleClinicNumber } from "./sampleAdvisor";
 import "./demo-mode.css";
 
 const routes: Record<string, string> = {
@@ -23,15 +25,19 @@ const router = createWorkspaceRouter(() => {
   const path = routes[route] ?? (route ? "/" + route : "/dashboard");
   return search ? path + (path.includes("?") ? "&" : "?") + search : path;
 });
-const runtime = { router, sampleTime: Date.parse(sampleTime) };
+const runtime = { router, sampleTime: Date.parse(sampleTime), clinicNumber: sampleClinicNumber };
 const storageKey = "adc:demo-identity";
-const mainRoles = ["front", "dentist", "manager", "scheduler"] as const;
-const otherRoles = (Object.keys(sampleRoles) as SampleRole[]).filter(role =>
-  role !== "visitor" && role !== "admin" && !mainRoles.some(main => main === role));
-function initialRole(): SampleRole {
+const sampleJobs = { front: "FRONT_DESK", dentist: "DENTIST", manager: "CLINIC_MANAGER", scheduler: "HEADQUARTERS" } as const;
+type SampleJob = keyof typeof sampleJobs;
+const choices = Object.keys(sampleJobs) as SampleJob[];
+
+function initialRole(): SampleJob {
   try {
     const stored = sessionStorage.getItem(storageKey);
-    if (stored && Object.hasOwn(sampleRoles, stored)) return stored as SampleRole;
+    if (stored && Object.hasOwn(sampleJobs, stored)) return stored as SampleJob;
+    if (stored && stored !== "visitor" && Object.hasOwn(sampleRoles, stored)) {
+      return stored.startsWith("dentist") ? "dentist" : "scheduler";
+    }
   } catch {
     // The demo can run with browser storage disabled.
   }
@@ -40,8 +46,9 @@ function initialRole(): SampleRole {
 
 export function PagesDemo() {
   const [workspace] = useState(createSampleWorkspace);
-  const [role, setRole] = useState<SampleRole | null>(initialRole);
-  function switchRole(next: SampleRole | null) {
+  const [advisor] = useState(createSampleAdvisor);
+  const [role, setRole] = useState<SampleJob | null>(initialRole);
+  function switchRole(next: SampleJob | null) {
     advanceSession();
     try {
       if (next) sessionStorage.setItem(storageKey, next);
@@ -58,34 +65,28 @@ export function PagesDemo() {
       switchRole(null);
       return undefined as T;
     }
-    if (!role || !transport) throw new ApiError(401, {code:"AUTHENTICATION_REQUIRED", message:"请选择样例身份。"});
-    if (path === "/auth/me") return workspace.identity(role) as T;
+    if (!role || !transport) throw new ApiError(401, {code:"AUTHENTICATION_REQUIRED", message:"请先选择岗位。"});
+    const identity = workspace.identity(role);
+    if (identity.account_status !== "ACTIVE" || identity.employee_status === "INACTIVE") {
+      window.dispatchEvent(new Event("adc:session-expired"));
+      throw new ApiError(401, {code:"AUTHENTICATION_REQUIRED", message:"请重新登录。"});
+    }
+    if (path === "/auth/me") return identity as T;
     const scopeActive = captureScope();
-    const result = await transport<T>(path, details);
+    const result = path.startsWith("/advisor/")
+      ? await advisor(path, details, identity, transport) as T
+      : await transport<T>(path, details);
     if (!scopeActive()) throw new ApiError(409, {code:"SESSION_CHANGED", message:"工作范围已变更。"});
     return result;
-  }, [workspace, role, transport]);
+  }, [workspace, advisor, role, transport]);
   const controls = <div className="demo-controls">
-    <span className="demo-label">合成数据演示</span>
-    <select aria-label="样例身份" value={mainRoles.some(key => key === role) ? role ?? "" : ""}
-      onChange={event => switchRole(event.target.value as SampleRole)}>
-      {role && !mainRoles.some(key => key === role) && <option value="" disabled>{sampleRoles[role].label}</option>}
-      {mainRoles.map(key => <option key={key} value={key}>{sampleRoles[key].label}</option>)}
+    <select aria-label="切换岗位" value={role ?? ""} onChange={event => switchRole(event.target.value as SampleJob)}>
+      {choices.map(key => <option key={key} value={key}>{jobLabels[sampleJobs[key]]}</option>)}
     </select>
-    <details className="demo-extra">
-      <summary>更多身份</summary>
-      <div className="demo-extra-menu">
-        <button className="button" onClick={() => switchRole("admin")}>系统管理员</button>
-        <span>专项体验</span>
-        {otherRoles.map(key => <button className="button" key={key} onClick={() => switchRole(key)}>
-          {sampleRoles[key].label}
-        </button>)}
-      </div>
-    </details>
   </div>;
-  const signIn = <><h1>体验诊所工作台</h1><p className="login-summary">选择身份进入合成数据演示。</p>
-    <div className="demo-signin">{mainRoles.map(key =>
-      <button className="button" type="button" key={key} onClick={() => switchRole(key)}>{sampleRoles[key].label}</button>)}</div></>;
+  const signIn = <><h1>诊所工作台</h1><p className="login-summary">选择岗位进入工作台。</p>
+    <div className="demo-signin">{choices.map(key =>
+      <button className="button" type="button" key={key} onClick={() => switchRole(key)}>{jobLabels[sampleJobs[key]]}</button>)}</div></>;
   return <WorkspaceRuntime.Provider value={runtime}>
     <ApiTransport.Provider value={api}>
       <StaffApp key={role ?? "signed-out"} sample={{ controls, signIn }} />

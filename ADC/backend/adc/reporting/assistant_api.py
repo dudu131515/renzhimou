@@ -7,17 +7,20 @@ from rest_framework.decorators import api_view
 from adc.common.http import success
 from adc.common.idempotency import OperationKey
 from adc.common.serializers import values
-from adc.reporting import assistant_service
+from adc.reporting import assistant_agent, assistant_service
 from adc.reporting.assistant_intent import METRICS
 from adc.reporting.operations_api import ReportQuery, query_parameters
 from adc.reporting.permissions import QUERY
 
 
 class AnalysisQuery(ReportQuery):
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
     metric = serializers.ChoiceField(
         choices=tuple(METRICS), required=False, error_messages={"invalid_choice": "请选择可用的经营指标。"},
     )
-    question = serializers.CharField(required=False, max_length=160)
+    question = serializers.CharField(required=False, max_length=600)
+    previous_analysis_id = serializers.RegexField(r"^[A-Za-z0-9_-]{32}$", required=False)
     comparison_date_from = serializers.DateField(required=False)
     comparison_date_to = serializers.DateField(required=False)
 
@@ -27,11 +30,16 @@ class AnalysisQuery(ReportQuery):
         return super().to_internal_value(data)
 
     def validate(self, data):
-        data = super().validate(data)
         if ("metric" in data) == ("question" in data):
             raise serializers.ValidationError("请选择一项指标或输入一个经营问题。")
+        if ("date_from" in data) != ("date_to" in data) or "metric" in data and "date_from" not in data:
+            raise serializers.ValidationError("请完整选择本期的起止日期。")
+        if "date_from" in data:
+            data = super().validate(data)
         if ("comparison_date_from" in data) != ("comparison_date_to" in data):
             raise serializers.ValidationError("请完整选择对比期间的起止日期。")
+        if "metric" in data and "previous_analysis_id" in data:
+            raise serializers.ValidationError("连续对话需要输入经营问题。")
         return data
 
 
@@ -58,6 +66,8 @@ def analysis(request):
         return success(assistant_service.result_for(request.user, fields["analysis_id"]))
     fields = values(AnalysisQuery, request.data)
     operation = OperationKey.from_request(request, command="operations_assistant", target={})
+    if "question" in fields:
+        return success(assistant_agent.analyze_question(request.user, fields, operation))
     return success(assistant_service.analyze(request.user, fields, operation))
 
 

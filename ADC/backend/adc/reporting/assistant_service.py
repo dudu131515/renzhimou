@@ -1,9 +1,6 @@
 from datetime import date, timedelta
 from decimal import Decimal
-from http.client import HTTPException
-from urllib.error import URLError
 
-from django.conf import settings
 from django.core import signing
 from django.core.cache import caches
 from django.db import connection, transaction
@@ -16,9 +13,8 @@ from adc.identity.permissions import current_principal
 from adc.reporting.assistant_actions import accepted_action, claim_analysis, require_action_result, require_action_scope
 from adc.reporting.assistant_intent import (
     BUSINESS_METRICS, MAX_DAYS, METRICS, MONEY_METRICS, POLICIES, POLICY_TOPICS, POLICY_VERSION, SOURCES_BY_METRIC,
-    compile_question, periods_valid, previous_window, selection_data, week_windows,
+    periods_valid, previous_window, selection_data, week_windows,
 )
-from adc.reporting.assistant_provider import InvalidModel, Tool, arrange
 from adc.reporting.fact_queries import consistent_read
 from adc.reporting.operations_service import APPOINTMENT_GROUPS, authorized_filters, rate, report
 from adc.reporting.period_locks import BUSINESS_ZONE
@@ -401,41 +397,6 @@ def interpretations(metric, periods, comparison, sources):
     return observations, questions, next_steps
 
 
-def model_context(metric, scopes, periods, comparison, sources, observations, questions):
-    aliases = {clinic_id: f"clinic_{index}" for index, clinic_id in enumerate(scopes, start=1)}
-    windows = [{key: period[key] for key in ("date_from", "date_to")} for period in periods]
-    def anonymize(row):
-        return {**row, "clinic_id": aliases.get(row["clinic_id"])}
-    approved = [{**window, "metrics": [anonymize(row) for row in period["metrics"]]}
-                for window, period in zip(windows, periods, strict=True)]
-    intent = {"metric": metric, "periods": windows, "clinic_aliases": list(aliases.values())}
-    candidates = {
-        "observations": [{"id": key, "text": value[0], "source_id": value[1]}
-                         for key, value in observations.items()],
-        "questions": [{"id": key, "text": text} for key, text in questions.items()],
-        "sources": list(sources.values()),
-    }
-    topic = metric if metric in POLICY_TOPICS else ("cash_flow" if metric == "net_received" else "report_rules")
-    tools = {
-        "search_policy": Tool("检索当前主题的批准制度条款。", {"topic": topic},
-                              {"sources": list(sources.values()), **(candidates if metric in POLICY_TOPICS else {})}),
-    }
-    required = "search_policy"
-    if periods:
-        tools["get_summary"] = Tool("获取本期授权汇总及可用观察。", {"period": "current"},
-                                    {"period": approved[0], "source_ids": list(sources), **candidates})
-        required = "get_summary"
-    if comparison:
-        changes = [anonymize(row) for row in comparison["changes"]]
-        tools["compare_reports"] = Tool("比较本期与编辑后确认的对比期。", {"comparison": "selected"},
-                                        {"periods": approved, "changes": changes, "source_ids": list(sources), **candidates})
-        required = "compare_reports"
-    elif approved and len(approved[0]["metrics"]) > 1:
-        tools["compare_reports"] = Tool("比较本期已选门店的同口径汇总。", {"comparison": "clinics"},
-                                        {"periods": approved, "source_ids": list(sources), **candidates})
-    return intent, tools, required
-
-
 def reserve_model(principal, intent):
     # The existing audit table provides a cross-worker budget without a process-local counter.
     with transaction.atomic(), connection.cursor() as cursor:
@@ -448,65 +409,7 @@ def reserve_model(principal, intent):
     return True
 
 
-def validate_model(output, observations, questions, sources):
-    catalogs = {"observations": observations, "questions": questions, "sources": sources}
-    if not isinstance(output, dict) or output.keys() != catalogs.keys():
-        raise InvalidModel
-    for field, catalog in catalogs.items():
-        keys = output[field]
-        if not isinstance(keys, list) or len(keys) > len(catalog) or any(
-            not isinstance(key, str) or key not in catalog for key in keys
-        ) or len(set(keys)) != len(keys):
-            raise InvalidModel
-    if not output["observations"] or any(observations[key][1] not in output["sources"] for key in output["observations"]):
-        raise InvalidModel
-
-
-def model_answer(principal, filters, intent, tools, required, observations, questions, sources):
-    db = connection.settings_dict
-    if not (
-        settings.ADC_ASSISTANT_DEEPSEEK_ENABLED and settings.ADC_DEEPSEEK_API_KEY
-        and settings.ADC_ENV in {"local", "experience"} and settings.ADC_ASSISTANT_SYNTHETIC_ENV == settings.ADC_ENV
-        and settings.ADC_ASSISTANT_SYNTHETIC_HOST and settings.ADC_ASSISTANT_SYNTHETIC_HOST == db["HOST"]
-        and settings.ADC_ASSISTANT_SYNTHETIC_PORT == str(db["PORT"])
-        and settings.ADC_ASSISTANT_SYNTHETIC_DB and settings.ADC_ASSISTANT_SYNTHETIC_DB == db["NAME"]
-    ):
-        return "disabled", None
-    fresh_scope(principal, filters)
-    if not reserve_model(principal, intent):
-        return "limit_reached", None
-    used, usage = [], {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
-    output, status = None, "invalid_model"
-    try:
-        candidate = arrange(intent, tools, required, lambda: fresh_scope(principal, filters), used, usage)
-        validate_model(candidate, observations, questions, sources)
-        for key in ("no_denominator", "missing_facts", "no_receipts"):
-            if key in observations and key not in candidate["observations"]:
-                candidate["observations"].append(key)
-                source = observations[key][1]
-                if source not in candidate["sources"]:
-                    candidate["sources"].append(source)
-        candidate["questions"].extend(key for key in questions if key not in candidate["questions"])
-        output, status = candidate, "completed"
-    except (OSError, URLError, HTTPException):
-        status = "unavailable"
-    except ApiProblem:
-        status = "scope_changed"
-        raise
-    except (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError):
-        pass
-    finally:
-        record_event(account_id=principal.account_id, action="ASSISTANT_MODEL_FINISHED", target_type="operations_assistant",
-                     target_id=None, visible_fields=("intent", "tools", "status", "usage"),
-                     after={"intent": intent, "tools": used, "status": status, "usage": usage})
-    return status, output
-
-
-def prepare_analysis(principal, fields, cutoff):
-    if "question" in fields:  # Discard the original text before claiming an operation.
-        authorized_filters(principal, fields)
-        question = fields.pop("question")
-        fields = compile_question(question, fields, available_clinics(principal), cutoff.astimezone(BUSINESS_ZONE).date())
+def prepare_analysis(principal, fields):
     metric = fields["metric"]
     first, last = fields["date_from"], fields["date_to"]
     periods_valid(first, last)
@@ -523,7 +426,7 @@ def prepare_analysis(principal, fields, cutoff):
 
 def analyze(principal, fields, operation):
     cutoff = now()
-    metric, queries, report_filters = prepare_analysis(principal, fields, cutoff)
+    metric, queries, report_filters = prepare_analysis(principal, fields)
     accepted, created = claim_analysis(principal, operation, {"metric": metric, "queries": list(map(selection_data, queries))})
     if not created:
         return recover_analysis(principal, operation, accepted)
@@ -544,19 +447,17 @@ def analyze(principal, fields, operation):
     comparison = comparisons(metric, periods)
     sources = policy_sources(metric)
     observations, questions, next_steps = interpretations(metric, periods, comparison, sources)
-    intent, tools, required = model_context(metric, scope["clinic_ids"], periods, comparison, sources, observations, questions)
-    status, answer = model_answer(principal, report_filters, intent, tools, required, observations, questions, sources)
     fresh_scope(principal, report_filters)
 
     result = {
         "analysis_id": accepted.after_value["analysis_id"], "metric": metric, "date_from": first.isoformat(), "date_to": last.isoformat(),
         "as_of": cutoff.astimezone(BUSINESS_ZONE).isoformat(), "scope": scope,
-        "mode": "deepseek" if answer else "template", "model_status": status, "periods": periods,
+        "mode": "template", "model_status": "disabled", "periods": periods,
         "comparison": comparison, "next_steps": next_steps,
         "observations": [{"id": key, "text": observations[key][0], "source_id": observations[key][1]}
-                         for key in (answer["observations"] if answer else observations)],
-        "questions": [{"id": key, "text": questions[key]} for key in (answer["questions"] if answer else questions)],
-        "sources": [sources[key] for key in (answer["sources"] if answer else sources)],
+                         for key in observations],
+        "questions": [{"id": key, "text": questions[key]} for key in questions],
+        "sources": [sources[key] for key in sources],
     }
     caches["report_snapshots"].set("assistant:" + result["analysis_id"], {"result": result, "binding": binding(principal)}, LOOKUP_TTL)
     return result

@@ -1,9 +1,10 @@
 from datetime import datetime, time, timedelta
 
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, F, OuterRef, Q
 
 from adc.common.http import ApiProblem
-from adc.identity.models import Clinic, Employee, EmployeeRole
+from adc.identity.models import Clinic, Employee
+from adc.identity.permissions import dentist_clinic_grants
 from adc.scheduling.models import Shift
 from adc.scheduling.shift_service import (
     BUSINESS_ZONE, draft_shift, publish_shift, shift_values, submit_shift, validate_shift_data,
@@ -73,11 +74,11 @@ def copy_fields(shift, days):
 def reuse_week(principal, data):
     target = data["target_week"]
     clinic_id = data.get("clinic_id")
-    assigned = EmployeeRole.objects.filter(
-        employee_id=OuterRef("dentist_id"), scope_clinic_id=OuterRef("clinic_id"), role__role_code="DENTIST",
+    assigned = dentist_clinic_grants().filter(
+        employee_id=OuterRef("dentist_id"), scope_clinic_id=OuterRef("clinic_id"),
     )
     query = visible_batch_sources(principal).filter(
-        Exists(assigned),
+        Q(dentist__job_code=Employee.Job.DENTIST, dentist__home_clinic_id=F("clinic_id")) | Exists(assigned),
         start_at__gte=datetime.combine(target - timedelta(days=7), time.min, BUSINESS_ZONE),
         start_at__lt=datetime.combine(target, time.min, BUSINESS_ZONE),
         clinic__status="ACTIVE", dentist__status="ACTIVE", status__in=ACTIVE_SHIFT_STATES,

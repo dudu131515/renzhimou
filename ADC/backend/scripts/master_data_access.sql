@@ -58,6 +58,12 @@ BEGIN
     FROM public.user_account AS account
     JOIN public.employee AS employee ON employee.employee_id = account.employee_id
     WHERE account.id = actor_account_id AND account.status = 'ACTIVE' AND employee.status <> 'INACTIVE'
+      AND (employee.job_code = 'HEADQUARTERS' OR (employee.job_code IS NULL AND NOT EXISTS (
+        SELECT 1 FROM public.employee_role AS legacy_grant
+        JOIN public.app_role AS legacy_definition ON legacy_definition.role_id = legacy_grant.role_id
+        WHERE legacy_grant.employee_id = employee.employee_id AND legacy_grant.scope_clinic_id IS NOT NULL
+          AND legacy_definition.role_code IN ('FRONT_DESK', 'DENTIST', 'CLINIC_MANAGER')
+      )))
       AND EXISTS (
         SELECT 1 FROM public.employee_role AS grant_record
         JOIN public.app_role AS role_definition ON role_definition.role_id = grant_record.role_id

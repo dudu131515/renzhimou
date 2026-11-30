@@ -21,6 +21,25 @@ class IdentityContractTests(TestCase):
         config.enable()
         self.addCleanup(config.disable)
 
+    def test_assigned_clinic_job_provides_home_access_and_rejects_other_job_grants(self):
+        self.employee.job_code = Employee.Job.FRONT_DESK
+        self.employee.home_clinic = self.clinic
+        self.employee.save(update_fields=["job_code", "home_clinic"])
+        EmployeeRole.objects.filter(employee=self.employee).delete()
+        other_clinic = Clinic.objects.create(clinic_no="AUTH-B", clinic_name="合成乙店", postal_address="乙地址")
+        admin = AppRole.objects.create(role_code="HQ_ACCESS_ADMIN", role_name="系统管理")
+        manager = AppRole.objects.create(role_code="CLINIC_MANAGER", role_name="门店审批")
+        EmployeeRole.objects.create(employee=self.employee, role=admin)
+        EmployeeRole.objects.create(employee=self.employee, role=manager, scope_clinic=other_clinic)
+        staff = Client()
+        login = staff.post("/api/v1/auth/web/login", {"login_identity": "front-demo", "password": "synthetic-password"},
+                           content_type="application/json")
+        self.assertEqual(login.status_code, 200, login.content)
+        self.assertEqual(login.json()["data"]["role_clinic_ids"], {"FRONT_DESK": [str(self.clinic.pk)]})
+        self.assertEqual(staff.get(f"/api/v1/clinics/{self.clinic.pk}/patient-directory").status_code, 200)
+        self.assertEqual(staff.get(f"/api/v1/clinics/{other_clinic.pk}/patient-directory").status_code, 403)
+        self.assertEqual(staff.get("/api/v1/admin/access").status_code, 403)
+
     def test_browser_csrf_session_and_logout_are_effective_in_same_browser(self):
         staff = Client(enforce_csrf_checks=True)
         credentials = {"login_identity": "front-demo", "password": "synthetic-password"}
@@ -72,6 +91,7 @@ class IdentityContractTests(TestCase):
         credentials = {"login_identity": "front-demo", "password": "synthetic-password"}
         login = staff.post("/api/v1/auth/web/login", credentials, content_type="application/json")
         self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json()["data"]["job_code"], "FRONT_DESK")
         self.assertEqual(staff.get("/api/v1/auth/me").json()["data"]["capabilities"], ["FRONT_DESK"])
         call_command(
             "configure_adc_scope", self.employee.employee_no, self.role.role_code,

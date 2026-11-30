@@ -4,6 +4,7 @@ import type { Correction, Invoice, Payment } from "../src/features/billing/billi
 import type { Visit } from "../src/features/clinical/clinicalTypes";
 import { localDate, localTime } from "../src/features/schedule/types";
 import { approvals, clinics, funds, type Appointment, type Clinic, type invoices } from "./fixtures";
+import type { CancellationRefund } from "./sampleAppointments";
 
 type Body = Record<string, unknown>;
 type DepositReceipt = {
@@ -17,7 +18,8 @@ type Options = {
   visit: (id: string) => Visit | undefined;
   doctorId: (appointment: Appointment) => string | undefined;
   bookingDeposits?: () => readonly DepositReceipt[];
-  clinicName?: (clinicId: string) => string;
+  cancellationRefunds?: () => Iterable<CancellationRefund>;
+  clinicName?: (clinicId: string) => string | undefined;
 };
 
 type LedgerPayment = Payment & { requested_at: string };
@@ -30,7 +32,7 @@ type Ledger = {
   adjustments: Invoice["adjustments"];
   payments: LedgerPayment[];
 };
-type CorrectionRecord = Omit<Correction, "visit_id" | "allowed_actions">;
+type CorrectionRecord = Omit<Correction, "visit_id" | "allowed_actions"> & { requestedBy: string | undefined };
 type FundSource = { kind: "invoice" | "appointment" | "handover"; id: string } | { kind: "payment"; invoice_id: string; id: string };
 type Fund = {
   id: string | null;
@@ -62,11 +64,11 @@ function fail(status: number, code: string, message: string): never {
 }
 
 function deny(): never {
-  return fail(403, "PERMISSION_DENIED", "当前样例身份无权办理此项操作。");
+  return fail(403, "PERMISSION_DENIED", "当前账号不能办理此操作。");
 }
 
 function missing(): never {
-  return fail(404, "NOT_FOUND", "未找到对应的样例结算记录。");
+  return fail(404, "NOT_FOUND", "未找到对应的结算记录。");
 }
 
 function invalid(message = "请填写有效的结算金额。"): never {
@@ -108,8 +110,8 @@ function publicPayment({ requested_at, ...payment }: LedgerPayment): Payment {
   return payment;
 }
 
-export function createSampleBilling({ bills, appointments, id, clockDate, visit, doctorId, bookingDeposits,
-  clinicName = clinicId => clinics[clinicId as Clinic] ?? clinicId }: Options) {
+export function createSampleBilling({ bills, appointments, id, clockDate, visit, doctorId, bookingDeposits, cancellationRefunds,
+  clinicName = clinicId => clinics[clinicId as Clinic] }: Options) {
   const ledgers = new Map<string, Ledger>();
   const corrections = new Map<string, CorrectionRecord>();
   const actions = new Map<string, { signature: string; result: string }>();
@@ -152,7 +154,7 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
       const timestamp = at(appointment.date, "09:15");
       corrections.set(entry.id, {
         correction_id: entry.id, invoice_id: invoiceId, clinic_id: appointment.clinic, status,
-        requested_at: timestamp, proposed_amount, reason: entry.reason,
+        requested_at: timestamp, requestedBy: doctorId(appointment), proposed_amount, reason: entry.reason,
         ...(status === "APPLIED" ? {
           approval: { decision: "APPROVED", reviewer_id: appointment.clinic === "central" ? "5" : "15",
             decided_at: timestamp, approved_signed_amount: proposed_amount },
@@ -309,7 +311,7 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
   }
 
   function correctionView(actor: StaffIdentity, entry: CorrectionRecord, row: Ledger): Correction {
-    const { reason, summary, approval, ...record } = entry;
+    const { reason, summary, approval, requestedBy, ...record } = entry;
     const supervisor = canWorkAt(actor, manager, row.appointment.clinic);
     const clinical = supervisor || ownsVisit(actor, row);
     const allowed_actions = [];
@@ -335,7 +337,7 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
       const correction_id = id();
       corrections.set(correction_id, {
         correction_id, invoice_id: row.invoiceId, clinic_id: row.appointment.clinic, reason, summary,
-        status: "PENDING", requested_at: now(), proposed_amount: money(amount),
+        status: "PENDING", requested_at: now(), requestedBy: actor.employee_id, proposed_amount: money(amount),
       });
       return correction_id;
     });
@@ -383,11 +385,13 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
   function reconciliation(search: URLSearchParams, actor: StaffIdentity) {
     const clinic = search.get("clinic_id");
     const date = search.get("date");
-    if (!clinic || !Object.hasOwn(clinics, clinic) || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+    if (!clinic || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date === "9999-12-31"
         || !Number.isFinite(Date.parse(at(date, "12:00"))) || dayOf(at(date, "12:00")) !== date) {
       invalid("请选择有效的营业日期和门店。");
     }
     if (!hasRole(actor, [front, manager], clinic)) deny();
+    const name = clinicName(clinic);
+    if (!name) fail(404, "NOT_FOUND", "找不到对应的门店。");
     const as_of = at(clockDate, "23:59");
     const settled: Fund[] = [];
     const pending: Fund[] = [];
@@ -434,6 +438,15 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
         source: { kind: appointment.clinic === clinic ? "appointment" : "handover", id: receipt.appointment_id },
       });
     }
+    for (const refund of cancellationRefunds?.() ?? []) {
+      if (refund.clinic_id !== clinic) continue;
+      const appointment = appointments.find(row => row.id === refund.appointment_id);
+      add({id: refund.refund_id, kind: "DEPOSIT_REFUND", status: refund.status, amount: refund.amount,
+        requested_at: refund.requested_at, receipt_at: refund.status === "SUCCEEDED" ? refund.requested_at : null,
+        claim_id: refund.claim_id, deposit_id: refund.deposit_id, reason: refund.reason,
+        retained_amount: refund.retained_amount,
+        source: {kind: appointment?.clinic === clinic ? "appointment" : "handover", id: refund.appointment_id}});
+    }
     for (const appointment of appointments.filter(row => row.clinic === clinic)) {
       if (funds.some(entry => entry.type === "deposit" && entry.kind === "refund" && entry.id === appointment.id)) continue;
       const current = visit(appointment.id);
@@ -474,7 +487,7 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
     }
 
     return {
-      clinic_id: clinic, clinic_name: clinicName(clinic), date, as_of, historical: date < clockDate,
+      clinic_id: clinic, clinic_name: name, date, as_of, historical: date < clockDate,
       totals: {
         deposit_received: money(fundsForDay.DEPOSIT_PAYMENT),
         deposit_refunded: money(fundsForDay.DEPOSIT_REFUND),
@@ -550,5 +563,19 @@ export function createSampleBilling({ bills, appointments, id, clockDate, visit,
     }
   }
 
-  return { dispatch };
+  function workbenchAlerts(actor: StaffIdentity, clinic: string | null) {
+    const frontScope = (id: string) => (!clinic || id === clinic) && canWorkAt(actor, front, id);
+    const unbilledVisit = appointments.some(row => {
+      if (row.invoice || !frontScope(row.clinic)) return false;
+      const current = visit(row.id);
+      return current?.status === "COMPLETED" || current?.status === "TERMINATED";
+    });
+    const pendingSettlement = [...ledgers.values()].some(row => frontScope(row.appointment.clinic)
+      && row.payments.some(payment => payment.status === "PENDING"));
+    const pendingCorrections = [...corrections.values()].some(row => (!clinic || row.clinic_id === clinic)
+      && canWorkAt(actor, manager, row.clinic_id) && row.status === "PENDING" && row.requestedBy !== actor.employee_id);
+    return { billing: unbilledVisit || pendingSettlement, corrections: pendingCorrections };
+  }
+
+  return { dispatch, workbenchAlerts };
 }

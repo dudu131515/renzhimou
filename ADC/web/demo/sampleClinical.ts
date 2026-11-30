@@ -1,5 +1,6 @@
 import type { AllergyEntry, AllergyReview, AllergyReviewState, ClinicalContext, Visit } from "../src/features/clinical/clinicalTypes";
 import type { Appointment, Chair, FundsStatus } from "../src/features/schedule/appointmentTypes";
+import { localDate } from "../src/features/schedule/types";
 import { ApiError } from "../src/shared/api";
 import { invoices, type Appointment as Fixture } from "./fixtures";
 import { sampleMaterials, type SampleMaterial } from "./sampleMasterData";
@@ -21,6 +22,7 @@ type Options = {
   appointments: Fixture[]; chairs: Resource[]; treatments: Treatment[];
   appointment: (row: Fixture, actor?: SampleClinicalActor) => Appointment;
   specialRequirement?: (id: string) => string | undefined;
+  priceFor?: (project: Treatment, date: string) => string | null;
   materialsFor?: (day: string) => SampleMaterial[];
   id: () => string; clockDate: string;
 };
@@ -62,7 +64,7 @@ function quantity(value: unknown, minimum: number) {
 }
 
 export function createSampleClinical({appointments, chairs, appointment, specialRequirement, id, clockDate,
-  treatments, materialsFor=()=>sampleMaterials}: Options) {
+  treatments, priceFor=project=>project.current_unit_price, materialsFor=()=>sampleMaterials}: Options) {
   const visits = new Map<string, VisitRecord>();
   const visitsByAppointment = new Map<string, VisitRecord>();
   const assignments = new Map<string, string>();
@@ -90,7 +92,7 @@ export function createSampleClinical({appointments, chairs, appointment, special
     if (row.status !== "done" && row.status !== "treating") continue;
     const completed = row.status === "done";
     const project = treatments.find(treatment => treatment.treatment_name === row.service);
-    const savedPrice = money((row.invoice ? invoices[row.invoice]?.due : undefined) ?? Number(project?.current_unit_price ?? "0"));
+    const savedPrice = money((row.invoice ? invoices[row.invoice]?.due : undefined) ?? Number(project ? priceFor(project,row.date) : 0));
     const items = project && completed ? [{item_id:"seed-"+row.id,treatment_type_id:project.treatment_type_id,
       name:project.treatment_name,units:"1.000",unit:project.standard_unit,unit_price:savedPrice,amount:savedPrice}] : [];
     const visitId = String(index + 1);
@@ -238,13 +240,15 @@ export function createSampleClinical({appointments, chairs, appointment, special
   function saveTreatment(entry: VisitRecord, booking: Appointment, body: Body) {
     const project = treatments.find(treatment => treatment.treatment_type_id === String(body.treatment_type_id)
       && treatment.active !== false);
-    if (!project || project.current_unit_price === null) fail(409, "EVIDENCE_REQUIRED", "当前项目缺少可使用的目录及价格。");
+    if (!project) fail(409, "EVIDENCE_REQUIRED", "当前项目缺少可使用的目录及价格。");
     const treatmentType = project.treatment_type_id;
     const additional = body.is_additional === true || treatmentType !== booking.treatment.treatment_type_id;
     if (additional && !entry.decisions.some(decision => decision.decision_id === String(body.decision_id)
       && decision.treatment_type_id === treatmentType && decision.decision === "ACCEPTED")) {
       fail(409, "EVIDENCE_REQUIRED", "请先登记该追加项目的患者同意。");
     }
+    const unitPrice = priceFor(project,localDate(entry.startedAt));
+    if (unitPrice === null) fail(409, "EVIDENCE_REQUIRED", "实际实施日缺少有效项目单价。");
     const units = quantity(body.units, 0.001);
     if (body.materials !== undefined && !Array.isArray(body.materials)) fail(400, "VALIDATION_ERROR", "请填写有效的耗材记录。");
     const materialInput: unknown[] = Array.isArray(body.materials) ? body.materials : [];
@@ -255,13 +259,13 @@ export function createSampleClinical({appointments, chairs, appointment, special
       if (!material) fail(400, "EVIDENCE_REQUIRED", "请核对耗材与成本凭据。");
       return {name:material.material_name,unit:material.standard_unit,quantity:quantity(use.quantity, 0),unit_cost:material.cost};
     });
-    const priceCents = BigInt(Math.round(Number(project.current_unit_price) * 100));
+    const priceCents = BigInt(Math.round(Number(unitPrice) * 100));
     const unitThousandths = BigInt(units.replace(".", ""));
     const amountCents = (priceCents * unitThousandths + 500n) / 1000n;
     if (amountCents > 99999999999999n) fail(400, "VALIDATION_ERROR", "治疗数量与单价对应的金额超出计费精度。");
     const amount = money(Number(amountCents) / 100);
     const item = {item_id:id(),treatment_type_id:treatmentType,name:project.treatment_name,units,
-      unit:project.standard_unit,unit_price:project.current_unit_price,amount};
+      unit:project.standard_unit,unit_price:unitPrice,amount};
     entry.items.push(item);
     entry.materials.push(...materialRows.map(material => ({...material,usage_id:id(),item_id:item.item_id})));
     return {...item,is_additional:additional};

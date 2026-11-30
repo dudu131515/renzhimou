@@ -80,7 +80,7 @@ class MasterDataTests(TestCase):
             self.assertNotIn(raw, created.content.decode())
             login = Client().post("/api/v1/auth/web/login", fields["account"], content_type="application/json")
             self.assertEqual(login.status_code, 200, login.content)
-            self.assertEqual(login.json()["data"]["capabilities"], [])
+            self.assertEqual(login.json()["data"]["role_clinic_ids"], {"FRONT_DESK": [str(self.clinic.pk)]})
             transaction.set_rollback(True)
 
     def test_business_role_cannot_write_master_data_directly_or_with_ordinary_actor(self):
@@ -122,6 +122,20 @@ class MasterDataTests(TestCase):
         self.assertEqual(self.write("patch", f"dentist-qualifications/{credential_id}", {
             "employee_id": self.admin.pk,
         }).status_code, 400)
+
+    def test_dentist_is_schedulable_at_the_assigned_clinic_without_an_extra_grant(self):
+        directory = self.staff.get(f"/api/v1/schedule/dentists?clinic_id={self.clinic.pk}")
+        self.assertEqual(directory.status_code, 200, directory.content)
+        self.assertEqual(directory.json()["data"]["items"], [{
+            "dentist_id": str(self.dentist.pk), "name": self.dentist.full_name,
+            "clinic_ids": [str(self.clinic.pk)], "qualifications": [],
+        }])
+        start = timezone.now() + timedelta(days=2)
+        draft = self.staff.post("/api/v1/shifts", {
+            "dentist_id": self.dentist.pk, "clinic_id": self.clinic.pk,
+            "start_at": start.isoformat(), "end_at": (start + timedelta(hours=2)).isoformat(),
+        }, content_type="application/json", HTTP_IDEMPOTENCY_KEY="master-dentist-shift")
+        self.assertEqual(draft.status_code, 201, draft.content)
 
     def test_chair_deactivation_preserves_hold_capacity_and_clinic_deactivation_releases_the_hold(self):
         chair = self.write("post", "chairs", {"clinic_id": self.clinic.pk, "chair_no": "MASTER-01", "chair_kind": "GENERAL"})

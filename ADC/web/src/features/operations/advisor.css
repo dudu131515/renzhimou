@@ -1,0 +1,123 @@
+.advisor-workspace {
+  background: #fff;
+  border: 1px solid #dce6ec;
+  border-radius: 15px;
+  color: #18304a;
+  display: grid;
+  grid-template-columns: minmax(175px, 220px) minmax(0, 1fr);
+  min-height: min(720px, calc(100vh - 155px));
+  overflow: hidden;
+}
+
+.advisor-history-hidden { grid-template-columns: minmax(0, 1fr); }
+
+.advisor-history {
+  background: #f1f6f9;
+  border-right: 1px solid #dce6ec;
+  max-height: 780px;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px 12px;
+}
+
+.advisor-history .primary { width: 100%; }
+.advisor-history h3 { color: #546d82; font-size: .87rem; margin: 22px 5px 8px; }
+.advisor-history > p { font-size: .86rem; margin: 12px 5px; }
+.advisor-history ul { list-style: none; margin: 0 0 12px; padding: 0; }
+.advisor-history li { align-items: center; border-radius: 8px; display: flex; }
+.advisor-history li:hover, .advisor-history li.advisor-active { background: #e0edf1; }
+.advisor-history-item, .advisor-delete {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+.advisor-history-item { flex: 1; min-width: 0; padding: 9px 8px; text-align: left; }
+.advisor-history-item strong { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.advisor-history-item small { color: #52697d; display: block; font-size: .75rem; margin-top: 4px; }
+.advisor-delete { color: #53697a; padding: 6px; }
+
+.advisor-chat { display: flex; flex-direction: column; min-width: 0; }
+.advisor-heading {
+  align-items: center;
+  border-bottom: 1px solid #e1eaef;
+  display: flex;
+  gap: 11px;
+  padding: 14px clamp(12px, 3vw, 28px);
+}
+.advisor-heading h2 { font-size: 1.21rem; margin: 0; }
+.advisor-heading p { color: #536d83; font-size: .82rem; margin: 4px 0 0; }
+.advisor-heading > button:last-child { margin-left: auto; }
+.advisor-history-toggle { min-width: 34px; padding: 7px; }
+
+.advisor-thread {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 19px;
+  margin: 0 auto;
+  max-height: 620px;
+  max-width: 930px;
+  min-height: 280px;
+  overflow: auto;
+  padding: 22px clamp(12px, 3vw, 32px);
+  width: 100%;
+}
+.advisor-empty {
+  background: linear-gradient(115deg, #edf8f7, #f2f7fb);
+  border: 1px solid #d9e9ec;
+  border-radius: 14px;
+  margin: auto 0;
+  padding: clamp(14px, 4vw, 32px);
+}
+.advisor-empty h3 { font-size: 1.32rem; margin: 0 0 16px; }
+.advisor-empty > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.advisor-message { border-radius: 13px; min-width: 0; }
+.advisor-user {
+  align-self: flex-end;
+  background: #e9f4fa;
+  max-width: 87%;
+  padding: 10px 14px;
+}
+.advisor-user p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.advisor-assistant { align-self: stretch; border: 1px solid #e1eaef; padding: 14px clamp(10px, 2vw, 18px); }
+.advisor-author { align-items: center; color: #28566c; display: flex; font-weight: 700; gap: 8px; }
+.advisor-author small { color: #526d80; font-size: .75rem; font-weight: 500; }
+.advisor-markdown { font-size: .95rem; line-height: 1.66; overflow-wrap: anywhere; }
+.advisor-markdown p, .advisor-markdown ol, .advisor-markdown ul { margin: 10px 0; }
+.advisor-markdown h1, .advisor-markdown h2 { font-size: 1.16rem; margin: 14px 0 8px; }
+.advisor-markdown h3 { font-size: 1.05rem; margin: 14px 0 8px; }
+.advisor-markdown pre { background: #f1f5f8; border-radius: 7px; overflow: auto; padding: 10px; }
+.advisor-markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow: auto; }
+.advisor-markdown td, .advisor-markdown th { border: 1px solid #dce6ec; min-width: 70px; padding: 5px 9px; }
+.advisor-data { display: grid; gap: 10px; }
+.advisor-evidence-card, .advisor-profit-bars { background: #f5f9fa; border: 1px solid #e0e9ed; border-radius: 9px; margin: 0; padding: 11px 12px; }
+.advisor-evidence-heading, .advisor-source-list { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+.advisor-evidence-heading > button { margin-left: auto; }
+.advisor-evidence-card p { font-size: .88rem; margin: 5px 0; }
+.advisor-metrics { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(103px, 1fr)); margin: 8px 0 0; }
+.advisor-metrics dt { color: #536b80; font-size: .8rem; }
+.advisor-metrics dd { font-weight: 700; margin: 4px 0 0; }
+.advisor-tool-log summary, .advisor-table summary { color: #355e75; cursor: pointer; font-size: .85rem; }
+.advisor-tool-log ul { list-style: none; margin: 8px 0; padding: 0; }
+.advisor-tool-log li { align-items: center; display: flex; font-size: .85rem; gap: 6px; margin: 3px 0; }
+.advisor-source-list .button { align-items: center; display: inline-flex; font-size: .83rem; gap: 5px; overflow-wrap: anywhere; white-space: normal; }
+.advisor-source-details p { line-height: 1.65; white-space: pre-wrap; }
+.advisor-profit-bars figcaption { font-weight: 650; margin-bottom: 8px; }
+.advisor-profit-bars > div { align-items: center; display: grid; font-size: .82rem; gap: 8px; grid-template-columns: minmax(100px, 1.4fr) 1fr auto; margin: 7px 0; }
+.advisor-profit-bars > div > div { background: #e7eef3; border-radius: 5px; height: 8px; overflow: hidden; }
+.advisor-bar-profit, .advisor-bar-loss { background: #14897f; height: 100%; }
+.advisor-bar-loss { background: #a74741; }
+.advisor-scenario { background: #edf7f4; }
+.advisor-fault { align-items: center; color: #8f3027; display: flex; gap: 10px; margin: 0 15px 8px; }
+.advisor-form { border-top: 1px solid #e1eaef; display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr) auto; padding: 12px clamp(12px, 3vw, 28px); }
+.advisor-form label { color: #345b73; font-size: .84rem; font-weight: 650; grid-column: 1/-1; }
+.advisor-form textarea { border: 1px solid #c8dae3; border-radius: 8px; font: inherit; min-height: 54px; padding: 8px 10px; resize: vertical; }
+.advisor-form .button { align-items: center; align-self: end; display: flex; gap: 5px; min-height: 42px; }
+
+@media (max-width: 760px) {
+  .advisor-workspace { grid-template-columns: minmax(0, 1fr); }
+  .advisor-history { border-bottom: 1px solid #dce6ec; border-right: 0; max-height: 220px; }
+  .advisor-history h3 { margin-top: 10px; }
+  .advisor-evidence-heading > button { margin-left: 0; }
+}

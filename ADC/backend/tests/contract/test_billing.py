@@ -12,7 +12,7 @@ from adc.billing.models import InvoicePayment
 from adc.billing.refund_service import receive_refund, refund_operation
 from adc.catalog.models import TreatmentType
 from adc.clinical.models import TreatmentItem, Visit
-from adc.identity.models import AppRole, AuditLog, EmployeeRole
+from adc.identity.models import AppRole, AuditLog, Employee, EmployeeRole
 from adc.common.http import ApiProblem
 from adc.payments.simulator import SimulatedGateway
 from adc.scheduling.models import Shift
@@ -234,7 +234,7 @@ class BillingContractTests(TestCase):
         self.assertEqual(posted.status_code, 200, posted.content)
         self.assertEqual(posted.json()["data"]["signed_amount"], "-10.00")
 
-    def test_front_desk_projection_with_a_dentist_grant_in_another_clinic(self):
+    def test_front_desk_projection_after_job_change_ignores_an_old_dentist_grant(self):
         visit, invoice = self.issued_invoice()
         request = self.post(self.dentist, f"/visits/{visit.pk}/corrections", "mixed-projection", {
             "invoice_id": invoice["invoice_id"], "reason": "合成诊疗原因",
@@ -244,7 +244,7 @@ class BillingContractTests(TestCase):
         dentist = visit.main_dentist_id
         clinic = visit.appointment.claim.clinic_id
         EmployeeRole.objects.filter(employee_id=dentist, role__role_code="DENTIST", scope_clinic_id=clinic).delete()
-        EmployeeRole.objects.create(employee_id=dentist, role=AppRole.objects.get(role_code="FRONT_DESK"), scope_clinic_id=clinic)
+        Employee.objects.filter(pk=dentist).update(job_code=Employee.Job.FRONT_DESK, home_clinic_id=clinic)
         self.assertTrue(EmployeeRole.objects.filter(employee_id=dentist, role__role_code="DENTIST", scope_clinic_id=2).exists())
         result = self.dentist.get("/api/v1/corrections")
         self.assertEqual(result.status_code, 200, result.content)

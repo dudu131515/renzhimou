@@ -6,7 +6,8 @@ from django.utils import timezone
 
 from adc.common.http import ApiProblem
 from adc.identity.audit import record_event
-from adc.identity.models import Clinic, Employee, EmployeeRole
+from adc.identity.models import Clinic, Employee
+from adc.identity.permissions import dentist_placements
 from adc.reporting.period_locks import BUSINESS_ZONE
 from adc.scheduling.models import EmployeeQualification, Shift, ShiftDemand
 
@@ -39,10 +40,7 @@ def validate_shift_data(principal, data):
     principal.require("HQ_SCHEDULER", clinic_id)
     if not Clinic.objects.filter(pk=clinic_id, status="ACTIVE").exists():
         raise ApiProblem(404, "NOT_FOUND", "找不到可排班的门店。")
-    if not EmployeeRole.objects.filter(
-        employee_id=dentist_id, employee__status="ACTIVE", role__role_code="DENTIST",
-        scope_clinic_id=clinic_id,
-    ).exists():
+    if not dentist_placements(clinic_ids=[clinic_id], dentist_ids=[dentist_id], active_only=True).exists():
         raise ApiProblem(400, "VALIDATION_ERROR", "该员工不在本店的可排牙医范围。")
     if data.get("demand_id") and not ShiftDemand.objects.filter(
         pk=data["demand_id"], clinic_id=clinic_id,

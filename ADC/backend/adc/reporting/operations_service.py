@@ -8,7 +8,8 @@ from adc.billing.invoice_service import ZERO, amount_data
 from adc.billing.models import InvoiceLine, InvoicePayment
 from adc.clinical.models import Visit
 from adc.common.http import ApiProblem
-from adc.identity.models import Clinic, EmployeeRole
+from adc.identity.models import Clinic
+from adc.identity.permissions import dentist_placements
 from adc.reporting import fact_queries
 from adc.reporting.business_metrics import APPOINTMENT_GROUPS, appointment_group, collect
 from adc.reporting.models import DentistPerformance
@@ -41,9 +42,7 @@ def authorized_filters(principal, filters):
     clinics = requested or clinics
     dentists = set(filters.get("dentist_ids", []))
     if dentists:
-        staffed = set(EmployeeRole.objects.filter(
-            role__role_code="DENTIST", scope_clinic_id__in=clinics, employee_id__in=dentists,
-        ).values_list("employee_id", flat=True))
+        staffed = {employee for employee, _ in dentist_placements(clinic_ids=clinics, dentist_ids=dentists)}
         staffed.update(Shift.objects.filter(clinic_id__in=clinics, dentist_id__in=dentists).values_list("dentist_id", flat=True))
         staffed.update(Visit.objects.filter(
             appointment__claim__clinic_id__in=clinics, main_dentist_id__in=dentists,
@@ -161,11 +160,8 @@ def financial_metrics(visit_query, start, end, cutoff, clinics, dentists, detail
 
 
 def qualification_metrics(clinics, dentists, date, details):
-    placements = EmployeeRole.objects.filter(role__role_code="DENTIST", scope_clinic_id__in=clinics, employee__status="ACTIVE")
-    if dentists:
-        placements = placements.filter(employee_id__in=dentists)
     offices = {}
-    for employee, clinic in placements.values_list("employee_id", "scope_clinic_id").order_by("employee_id", "scope_clinic_id"):
+    for employee, clinic in sorted(dentist_placements(clinic_ids=clinics, dentist_ids=dentists or None, active_only=True)):
         offices.setdefault(employee, []).append(clinic)
     credentials = EmployeeQualification.objects.filter(employee_id__in=offices).filter(
         Q(valid_from__isnull=True) | Q(valid_from__lte=date), Q(valid_until__isnull=True) | Q(valid_until__gte=date),

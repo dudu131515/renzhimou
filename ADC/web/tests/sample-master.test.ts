@@ -29,9 +29,6 @@ test("master data edits are shared with scheduler, clinical materials and staff 
   const employee = await admin<{employee_id:string}>("/admin/access/employees",{method:"POST",body:{
     employee_no:"SYN-NEW",full_name:"合成新牙医",job_code:"DENTIST",home_clinic_id:branch.clinic_id,
   }});
-  await admin("/admin/access/employees/"+employee.employee_id+"/grants",{method:"POST",body:{
-    clinic_id:branch.clinic_id,role_code:"DENTIST",expected_granted:false,granted:true,reason:"合成任职授权",
-  }});
   const qualification = await admin<{qualification_id:string}>("/admin/qualifications",{method:"POST",body:{
     qualification_code:"SYN-ENDO",qualification_name:"合成专科",
   }});

@@ -12,7 +12,8 @@ from adc.common.http import ApiProblem, success
 from adc.common.idempotency import OperationKey
 from adc.common.serializers import ID, values
 from adc.identity.audit import record_event
-from adc.identity.models import AuditLog, Clinic, EmployeeRole
+from adc.identity.models import AuditLog, Clinic
+from adc.identity.permissions import dentist_placements
 from adc.reporting.models import OperatingExpense, PerformancePeriod
 from adc.reporting.permissions import PERFORMANCE_ROLES, filter_clinics, visible_scope
 
@@ -58,9 +59,7 @@ def projection(row, evidence):
 
 def dentist_at_clinic(dentist_id, clinic_id):
     return (
-        EmployeeRole.objects.filter(
-            employee_id=dentist_id, role__role_code="DENTIST", scope_clinic_id=clinic_id,
-        ).exists()
+        dentist_placements(clinic_ids=[clinic_id], dentist_ids=[dentist_id]).exists()
         or Visit.objects.filter(main_dentist_id=dentist_id, appointment__claim__clinic_id=clinic_id).exists()
     )
 

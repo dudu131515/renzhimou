@@ -30,7 +30,7 @@ pg_dump -Fc -d adc_business -f adc_business_before_employee_profiles.dump
 psql -X -v ON_ERROR_STOP=1 --single-transaction -d adc_business -f backend/scripts/upgrade_employee_profiles.sql
 ```
 
-随后重新运行本节的业务库授权脚本，再部署新的 Django 和 React。旧员工先保留为空，由管理员到「员工与权限」按已核实的资料补录。所属门店与授权门店分别保留，升级不改现有授权、员工账号和业务记录。若需要回退，恢复上一个应用版本即可，新增资料列可留在库中供再次升级时使用。若必须恢复旧库结构，先在独立数据库还原备份并核对发布后的新增业务数据，再安排切换。
+随后以库所有者运行 `psql -X -v ON_ERROR_STOP=1 --single-transaction -d adc_business -f backend/scripts/master_data_access.sql`，重新运行业务库授权脚本，再部署新的 Django 和 React。旧员工可凭明确指向一个岗位的已有授权登录，沿用原有门店范围。授权指向多个岗位或缺少可识别授权的账号，需先在「员工与权限」核实岗位和所属门店，再继续办理业务。部署维护的权限可由库所有者核对。门店员工的基础权限来自岗位和所属门店，额外门店授权沿用原有记录。总部排班、项目配置、经营查询、系统管理与季度操作继续按账号配置。系统管理与季度操作权限仍由部署配置维护。
 
 ### 已有业务库升级基础资料
 
@@ -48,7 +48,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -d adc_business -f backend/scrip
 从项目根目录以受限服务账号启动 WSGI，交由服务管理器监控。Nginx 托管已构建的 React 文件，请求继续保持 `/api/v1` 前缀。
 
 ```sh
-gunicorn --chdir backend --bind 127.0.0.1:8000 config.wsgi:application
+gunicorn --chdir backend --bind 127.0.0.1:8000 --workers 1 --threads 4 --timeout 75 config.wsgi:application
 nginx -t
 ```
 
@@ -56,7 +56,19 @@ nginx -t
 
 ## 配置 DeepSeek 经营助手
 
-GitHub Pages 从前端内置的合成对话和样例报表生成演示结果。员工网站登录后按当前账号的门店权限查询 Django 报表。Django 在本地解析提问，并把允许的指标、日期、门店代号、合成汇总及相关条款提交给模型。自由输入原文、患者档案、病历、过敏记录、业务明细和原报表凭证留在第三方请求之外。Django 用已批准的观察和来源生成展示内容。
+工作台的「智能经营顾问」使用同一套 Django 权限和经营报表。总部管理人员从「知识库管理」维护适用范围内的资料。顾问会把经过权限过滤的经营汇总和相关知识片段提供给 DeepSeek，业务文件原件和患者档案留在 ADC。各岗位都可讨论一般经营问题，并调用其有权访问的工具。
+
+升级已有环境时，先备份技术库，再执行 \`python backend/manage.py migrate --database=runtime\` 并重跑技术库授权。用相同服务账号和数据库环境运行下面的文档工作进程，应用和工作进程共享 \`FASTEMBED_CACHE_PATH\`。第一次启动可下载中文向量模型。让服务管理器监控这个进程。工作进程只需技术库访问，DeepSeek 密钥只提供给 Django。
+
+\`\`\`sh
+python backend/manage.py run_knowledge_worker --prepare-model
+\`\`\`
+
+向量存入技术库。查询在门店范围内对当前版本向量执行余弦检索。上传限 12 MB，网页支持 PDF、DOCX、PPTX、TXT、MD。扫描 PDF 需先做 OCR。技术库备份一并保留原件、知识版本和会话。替换应用为上版时可以保留新增表和现有业务库。
+
+设置 \`ADC_ASSISTANT_DEEPSEEK_ENABLED=1\` 并配置 \`ADC_DEEPSEEK_API_KEY\` 即可启用流式经营顾问。以下合成库匹配设置同时用于保留的报表助手入口。课程验收使用合成经营数据。
+
+GitHub Pages 使用前端合成示例。员工网站在指定的合成业务库启用后，将合成经营问题及检索到的规则片段提交给 DeepSeek。模型可多轮选择 Django 的经营汇总、期间与门店比较、利润构成、资源和规则检索工具，并生成带来源的回答。Django 对每次数据调用检查当前授权，返回汇总数据。患者档案、病历、过敏记录、逐笔业务明细和原报表凭证留在 Django 内。只在合成环境输入演示问题。
 
 ### Linux 体验服务
 
@@ -72,7 +84,7 @@ ADC_DEEPSEEK_MODEL=deepseek-flash
 ADC_DEEPSEEK_API_KEY=
 ```
 
-在私有环境文件内填写新密钥。公开的 .env.example 提供空值供参考。替换密钥时更新私有文件，然后重启 Django 进程。对话流程通过模型供应商的状态和权限边界验收，正式患者数据库继续使用服务器的报表解读。
+在私有环境文件内填写密钥。替换密钥时更新私有文件，然后重启 Django 进程。发布时保留 `specs/001-adc-system/spec.md`、`usecase/` 下的 V1.0 业务基线和 V1.2 决策、`使用说明.md`、`docs/verification/task07-operations.md` 等知识检索来源。患者业务数据库使用本地条款检索及手动报表。
 
 ### Windows 本地体验
 
@@ -90,14 +102,14 @@ $env:ADC_DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new('', $adcMaskedKe
 Remove-Variable adcMaskedKey
 ```
 
-启动 Django 后用经营查询样例账号打开「经营与配置 → 经营智能助手」。提交双店实际就诊率问题并打开原报表。接口的 mode 为 deepseek、model_status 为 completed 时，表示实际模型调用完成。缺少配置、目标合成库不匹配或模型不可用时，页面仍能使用内置报表解读。结束本地联调后关闭该终端，或执行 Remove-Item Env:ADC_DEEPSEEK_API_KEY 清理当前窗口的密钥。
+启动 Django 后用有经营查询权限的总部账号打开「经营与配置 → 经营智能助手」。用自己的话输入一个两店对比问题，再追问另一个期间并核对原报表。接口的 `mode=agent` 和 `model_status=completed` 表示模型生成了通过来源检查的回答。`mode=degraded` 表示页面提供本地制度来源、有效的报表入口及降级提示。结束本地联调后关闭该终端，或执行 `Remove-Item Env:ADC_DEEPSEEK_API_KEY` 清理当前窗口的密钥。
 
 ## 预置总部权限管理员
 
 以受认可的业务库所有者环境，确认目标员工和已有登录账号并登记操作者。将命令中的编号改为部署已登记的编号。
 
-\`\`\`sh
+```sh
 python backend/manage.py configure_adc_scope ADC-EMPLOYEE-NUMBER HQ_ACCESS_ADMIN --actor-account-id 42
-\`\`\`
+```
 
 该命令在首次有效授予时注册系统角色，后续可安全重跑。启停普通员工账号和门店授权通过网站办理。总部目录写入需要全连锁目录权限。现有环境升级应由库所有者重跑业务库授权脚本，安装部署专用授权的写入保护。使用受权审计访问复查 audit_log 中 EMPLOYEE_SCOPE_CHANGED 与 EMPLOYEE_ACCOUNT_STATUS_CHANGED，按目标员工 ID 检查时间、操作者与前后值。

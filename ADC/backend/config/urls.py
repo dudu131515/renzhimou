@@ -28,5 +28,7 @@ urlpatterns = [
     path("api/v1/", include("adc.reporting.version_api")),
     path("api/v1/", include("adc.reporting.operations_api")),
     path("api/v1/reports/operations/assistant/", include("adc.reporting.assistant_api")),
+    path("api/v1/advisor/knowledge/", include("adc.knowledge.api")),
+    path("api/v1/advisor/", include("adc.advisor.api")),
     re_path(r"^api/v1(?:/.*)?$", not_found),
 ]

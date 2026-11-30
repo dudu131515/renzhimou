@@ -57,6 +57,7 @@ def principal_data(principal):
     return {
         **data,
         **employee_profile(Employee.objects.select_related("home_clinic").get(pk=principal.employee_id)),
+        "job_code": principal.job_code,
         "account_status": "ACTIVE",
         "employee_id": str(principal.employee_id),
         "capabilities": principal.capabilities,

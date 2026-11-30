@@ -153,18 +153,19 @@ test("one headquarters employee uses scheduling and operations in the same accou
   expect(screen.getByText("/operations 员工 42")).toBeTruthy();
   expect(within(nav).queryByRole("link", {name:"员工与权限"})).toBeNull();
   fireEvent.change(screen.getByRole("combobox", {name:"工作门店"}), {target:{value:"2"}});
-  expect(screen.getByText("/dashboard 员工 42")).toBeTruthy();
-  expect(within(nav).queryByRole("button", {name:"经营与配置"})).toBeNull();
+  expect(screen.getByText("/operations 员工 42")).toBeTruthy();
+  expect(within(nav).queryByRole("link", {name:"经营总览"})).toBeNull();
+  expect(within(nav).getByRole("link", {name:"智能经营顾问"})).toBeTruthy();
 });
 
-test("a legacy administrator has special authorization while profile details await entry", async () => {
+test("the headquarters account shows system management as a function permission", async () => {
   vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: {
-    account_id: "42", employee_id: "42", category: "staff",
+    account_id: "42", employee_id: "42", category: "staff", job_code: "HEADQUARTERS",
     capabilities: ["HQ_ACCESS_ADMIN"], clinics: [], role_clinic_ids: { HQ_ACCESS_ADMIN: null },
   } })));
   render(<AppShell />);
-  expect(await screen.findByText("管理员权限", {exact:true})).toBeTruthy();
-  expect(screen.getByText(/岗位待补录/)).toBeTruthy();
+  expect(await screen.findByText(/总部管理人员/)).toBeTruthy();
+  expect(screen.getByText("系统管理", {exact:true})).toBeTruthy();
   expect(screen.queryByRole("button", {name:/门诊运营|收费与日结/})).toBeNull();
 });
 

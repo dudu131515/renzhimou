@@ -29,9 +29,13 @@ export function createWorkspaceRouter(readPath?: () => string) {
 }
 
 const router = createWorkspaceRouter();
-export const WorkspaceRuntime = createContext<{ router: typeof router; sampleTime?: number }>({ router });
+export const WorkspaceRuntime = createContext<{
+  router: typeof router;
+  sampleTime?: number;
+  clinicNumber?: (id: string) => number;
+}>({ router });
 
 export function useWorkspaceRuntime() {
-  const { router, sampleTime } = useContext(WorkspaceRuntime);
-  return { router, sampleTime, workday: localDay(sampleTime === undefined ? undefined : new Date(sampleTime)) };
+  const { router, sampleTime, clinicNumber = Number } = useContext(WorkspaceRuntime);
+  return { router, sampleTime, clinicNumber, workday: localDay(sampleTime === undefined ? undefined : new Date(sampleTime)) };
 }

@@ -12,7 +12,8 @@ from adc.common.http import ApiProblem, success
 from adc.common.idempotency import OperationKey, canonical_digest
 from adc.common.serializers import ID, values
 from adc.identity.audit import record_event
-from adc.identity.models import AuditLog, Clinic, Employee, EmployeeRole
+from adc.identity.models import AuditLog, Clinic, Employee
+from adc.identity.permissions import dentist_placements
 from adc.scheduling.models import EmployeeQualification, Qualification, Shift, ShiftDemand
 from adc.scheduling.shift_batch import BATCH_LIMIT, load_sources, run_shift_batch
 from adc.scheduling.shift_insights import rejection_reasons, shift_conflicts, staffing_shortages
@@ -228,23 +229,23 @@ def dentists(request):
     clinic_id = selected_clinic(request, roles)
     directory_scope = request.user.clinic_scope(SCHEDULER, MANAGER, "FRONT_DESK")
     licensed_scope = request.user.clinic_scope(SCHEDULER, MANAGER)
-    candidates = EmployeeRole.objects.filter(
-        role__role_code="DENTIST", scope_clinic__isnull=False, employee__status="ACTIVE",
-    )
-    if directory_scope is not None:
-        condition = Q(scope_clinic_id__in=directory_scope)
-        if request.user.allows("DENTIST"):
-            condition |= Q(employee_id=request.user.employee_id, scope_clinic_id__in=request.user.clinic_scope("DENTIST"))
-        candidates = candidates.filter(condition)
+    dentist_scope = request.user.clinic_scope("DENTIST")
+    clinic_ids = None if directory_scope is None else directory_scope | dentist_scope
     if clinic_id is not None:
-        candidates = candidates.filter(scope_clinic_id=clinic_id)
+        clinic_ids = {clinic_id}
+    candidates = dentist_placements(clinic_ids=clinic_ids, active_only=True)
     clinics_by_employee = {}
-    for employee_id, scope_clinic_id in candidates.values_list("employee_id", "scope_clinic_id").order_by("scope_clinic_id"):
-        clinics_by_employee.setdefault(employee_id, []).append(str(scope_clinic_id))
+    qualified_people = set()
+    for employee_id, office in sorted(candidates):
+        own_office = employee_id == request.user.employee_id and office in dentist_scope
+        if directory_scope is not None and office not in directory_scope and not own_office:
+            continue
+        clinics_by_employee.setdefault(employee_id, []).append(str(office))
+        if licensed_scope is None or office in licensed_scope:
+            qualified_people.add(employee_id)
     people = Employee.objects.filter(pk__in=clinics_by_employee).order_by("employee_no")
-    qualified_people = candidates if licensed_scope is None else candidates.filter(scope_clinic_id__in=licensed_scope)
     licenses = EmployeeQualification.objects.filter(
-        employee_id__in=qualified_people.values("employee_id"),
+        employee_id__in=qualified_people,
     ).select_related("qualification")
     by_employee = {}
     for record in licenses:

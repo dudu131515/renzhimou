@@ -70,10 +70,10 @@ class OperationsAssistantTests(TestCase):
         return client.post(ROOT + "analysis", {**FILTERS, **data}, content_type="application/json",
                            HTTP_IDEMPOTENCY_KEY=key or str(uuid4()))
 
-    def test_business_questions_use_profit_workload_and_change_evidence(self):
+    def test_structured_reports_keep_profit_workload_and_change_evidence(self):
         client = self.login()
         with patch("adc.reporting.assistant_service.now", return_value=CUTOFF):
-            ranked = self.analyze(client, {"question": "哪家诊所经营表现更好"})
+            ranked = self.analyze(client, {"metric": "net_profit"})
             self.assertEqual(ranked.status_code, 200, ranked.content)
             ranked_data = ranked.json()["data"]
             self.assertEqual(ranked_data["metric"], "net_profit")
@@ -81,13 +81,14 @@ class OperationsAssistantTests(TestCase):
             self.assertIn("¥", ranked_data["periods"][0]["metrics"][0]["display"])
             self.assertTrue(any("净利润" in item["text"] for item in ranked_data["observations"]))
 
-            workload = self.analyze(client, {"question": "哪些牙医工作量较大"})
+            workload = self.analyze(client, {"metric": "workload"})
             self.assertEqual(workload.status_code, 200, workload.content)
             workload_data = workload.json()["data"]
             self.assertEqual(workload_data["metric"], "workload")
             self.assertTrue(any("牙医实际计时" in item["text"] for item in workload_data["observations"]))
 
-            change = self.analyze(client, {"question": "近期收入与成本发生了什么变化"})
+            change = self.analyze(client, {"metric": "business_change", "comparison_date_from": "2031-06-03",
+                                           "comparison_date_to": "2031-06-03"})
             self.assertEqual(change.status_code, 200, change.content)
             change_data = change.json()["data"]
             self.assertEqual(change_data["metric"], "business_change")
@@ -118,29 +119,30 @@ class OperationsAssistantTests(TestCase):
 
     def test_knowledge_and_bounded_chinese_questions_never_echo_rejected_input(self):
         client = self.login()
-        for question in ("查看实际就诊率以及张三的过敏病历", "实际就诊率 13812345678", "请计算库存", "", "合成甲店 2031-06-04"):
+        for question in ("查看实际就诊率以及张三的过敏病历", "实际就诊率 13812345678", ""):
             with self.subTest(question=question):
                 response = self.analyze(client, {"question": question})
                 self.assertEqual(response.status_code, 400, response.content)
                 if question:
                     self.assertNotContains(response, question, status_code=400)
 
-        response = self.analyze(client, {"question": "查询合成甲店2031-06-01至2031-06-02的实际就诊率"})
+        response = self.analyze(client, {"question": "看看合成甲店这两天的诊疗情况。",
+                                         "date_from": "2031-06-01", "date_to": "2031-06-02", "clinic_ids": [1]})
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()["data"]
         self.assertEqual(data["periods"][0]["scope"]["clinic_ids"], ["1"])
         self.assertEqual(data["periods"][0]["date_to"], "2031-06-02")
         self.assertEqual(data["periods"][0]["metrics"][0]["attendance_rate"]["availability"], "NOT_APPLICABLE")
         self.assertIsNone(data["periods"][0]["metrics"][0]["attendance_rate"]["value"])
-        self.assertIn("change_period", [item["id"] for item in data["next_steps"]])
+        self.assertEqual(data["mode"], "degraded")
 
         response = self.analyze(client, {"question": "查询预约金退还规则"})
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()["data"]
         rule = [source for source in data["sources"] if source["id"] == "FR-208"][0]
-        self.assertIn("24 小时", rule["summary"])
+        self.assertIn("24", rule["summary"])
         self.assertTrue(rule["version"])
-        self.assertEqual(data["periods"], [])
+        self.assertIn("未启用", data["answer"])
 
     def make_appointments(self):
         project = TreatmentType.objects.create(treatment_code="ADC-ASST", treatment_name="经营助手合成项目", standard_unit="次")
@@ -205,14 +207,14 @@ class OperationsAssistantTests(TestCase):
     def test_model_receives_only_approved_rules_with_bounded_tool_schema(self):
         client = self.login()
         replies = [
-            model_message(tool_calls=[tool_call("search_policy", {"topic": "deposit_refund"})]),
-            model_message(content={"observations": ["refund_rules"], "questions": [], "sources": ["FR-208"]}),
+            model_message(tool_calls=[tool_call("search_knowledge", {"query": "取消预约金退还规则"})]),
+            model_message(content={"answer": "符合普通取消条件时，按距预约开始的时间确定退款比例。", "source_ids": ["FR-208"]}),
         ]
         with model_settings(), patch(TRANSPORT, side_effect=replies) as transport:
             response = self.analyze(client, {"question": "查询预约金退还规则"})
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()["data"]
-        self.assertEqual(data["mode"], "deepseek")
+        self.assertEqual(data["mode"], "agent")
         self.assertEqual([source["id"] for source in data["sources"]], ["FR-208"])
         payloads = [json.loads(call.args[0].data) for call in transport.call_args_list]
         self.assertEqual(len(payloads), 2)
@@ -220,12 +222,13 @@ class OperationsAssistantTests(TestCase):
         self.assertEqual(payloads[-1]["messages"][-1]["tool_call_id"], "call_1")
         wire = json.dumps(payloads, ensure_ascii=False)
         self.assertIn("FR-208", wire)
-        for secret in ("fake-key-for-transport", "查询预约金退还规则", "合成甲店", "dentist_ids", "report_token"):
+        self.assertIn("查询预约金退还规则", wire)
+        for secret in ("fake-key-for-transport", "report_token", "patient_id"):
             self.assertNotIn(secret, wire)
         for secret in ("fake-key-for-transport", "查询预约金退还规则"):
             self.assertNotContains(response, secret)
         audit = AuditLog.objects.get(action="ASSISTANT_MODEL_FINISHED").after_value
-        self.assertEqual(audit["tools"], ["search_policy"])
+        self.assertEqual(audit["tools"], ["search_knowledge"])
         self.assertEqual(audit["usage"]["calls"], 2)
         self.assertNotIn("fake-key-for-transport", str(audit))
 
@@ -234,69 +237,70 @@ class OperationsAssistantTests(TestCase):
         for replies, status in (
             ([TimeoutError("private transport error")], "unavailable"),
             ([model_message(tool_calls=[tool_call("get_report_details", {"clinic_id": "4"})])], "invalid_model"),
-            ([model_message(tool_calls=[tool_call("get_summary", {"period": "custom", "clinic": "outside"})])], "invalid_model"),
-            ([model_message(tool_calls=[tool_call("get_summary", {"period": "current"})]),
-              model_message(content={"observations": ["attendance"], "questions": [], "sources": ["FR-999"]})], "invalid_model"),
+            ([model_message(tool_calls=[tool_call("operating_metrics", [])])], "invalid_model"),
+            ([model_message(tool_calls=[tool_call("operating_metrics", {})]),
+              model_message(content={"answer": "来源无法核对。", "source_ids": ["FR-999"]}),
+              model_message(content={"answer": "来源无法核对。", "source_ids": ["FR-999"]})], "invalid_model"),
         ):
             with self.subTest(status=status), model_settings(), patch(TRANSPORT, side_effect=replies):
-                response = self.analyze(client, {"metric": "attendance_rate"})
+                response = self.analyze(client, {"question": "看看这段时间的实际到诊情况。"})
             self.assertEqual(response.status_code, 200, response.content)
             data = response.json()["data"]
-            self.assertEqual(data["mode"], "template")
+            self.assertEqual(data["mode"], "degraded")
             self.assertEqual(data["model_status"], status)
             self.assertTrue(data["periods"][0]["reference"])
             self.assertNotContains(response, "private transport error")
 
-    def test_natural_suggestion_queries_resolve_to_structured_periods(self):
+    def test_suggestions_can_still_submit_structured_periods(self):
         client = self.login()
         with patch("adc.reporting.assistant_service.now", return_value=CUTOFF):
-            response = self.analyze(client, {"question": "对比两店本周和上周的实际就诊率", "clinic_ids": [1]})
+            options = client.get(ROOT + "suggestions", FILTERS).json()["data"]["suggestions"]
+            selection = next(row["selection"] for row in options if row["id"] == "weekly_attendance")
+            response = self.analyze(client, selection)
         self.assertEqual(response.status_code, 200, response.content)
         current, previous = response.json()["data"]["periods"]
         self.assertEqual(current["scope"]["clinic_ids"], ["1", "2"])
         self.assertEqual((current["date_from"], current["date_to"]), ("2031-06-02", "2031-06-04"))
         self.assertEqual((previous["date_from"], previous["date_to"]), ("2031-05-26", "2031-05-28"))
 
-        response = self.analyze(client, {"question": "本期诊疗净实收为什么变化"})
+        selection = next(row["selection"] for row in options if row["id"] == "net_received")
+        response = self.analyze(client, selection)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["data"]["periods"][1]["date_from"], "2031-06-03")
 
-    def test_model_comparison_contains_aliases_and_amounts_without_details(self):
+    def test_model_comparison_projects_only_aggregate_business_evidence(self):
         self.make_appointments()
         client = self.login()
         replies = [
-            model_message(tool_calls=[tool_call("compare_reports", {"comparison": "selected"})]),
-            model_message(content={"observations": ["rate_change"], "questions": [], "sources": ["FR-603"]}),
+            model_message(tool_calls=[tool_call("compare_performance", {})]),
+            model_message(content={"answer": "甲店与乙店的变化不同，需单独检查分子和分母。", "source_ids": ["report-1", "report-2"]}),
         ]
         with model_settings(), patch(TRANSPORT, side_effect=replies) as transport:
-            with patch("adc.reporting.assistant_service.now", return_value=CUTOFF):
-                response = self.analyze(client, {"metric": "attendance_rate", "comparison_date_from": "2031-06-03",
+            with patch("adc.reporting.assistant_agent.now", return_value=CUTOFF):
+                response = self.analyze(client, {"question": "这两个门店最近的履约有没有变化？", "comparison_date_from": "2031-06-03",
                                                  "comparison_date_to": "2031-06-03", "dentist_ids": [2, 3]})
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual(response.json()["data"]["mode"], "deepseek")
+        self.assertEqual(response.json()["data"]["mode"], "agent")
         payloads = [json.loads(call.args[0].data) for call in transport.call_args_list]
         comparison = json.loads(payloads[1]["messages"][-1]["content"])
-        self.assertEqual(comparison["changes"], [
-            {"clinic_id": "clinic_1", "percentage_points": "-25.00"},
-            {"clinic_id": "clinic_2", "percentage_points": "25.00"},
-        ])
-        self.assertEqual(comparison["periods"][0]["metrics"][0]["attendance_rate"]["numerator"], 2)
+        self.assertEqual([item["date_from"] for item in comparison["reports"]], ["2031-06-04", "2031-06-03"])
+        self.assertEqual(comparison["reports"][0]["clinics"][0]["attendance_rate"]["numerator"], 2)
         wire = json.dumps(payloads, ensure_ascii=False)
-        for secret in ("ADC-ASST-", "合成甲店", "合成乙店", "dentist_ids", "report_token", "reference", "patient_id"):
+        for secret in ("ADC-ASST-", "report_token", "patient_id", "appointment_no"):
             self.assertNotIn(secret, wire)
 
     def test_model_budget_is_reserved_only_for_designated_synthetic_database(self):
         client = self.login()
         with model_settings(ADC_ASSISTANT_SYNTHETIC_DB="independent-other-db"), patch(TRANSPORT) as transport:
-            response = self.analyze(client, {"metric": "unprocessed"})
+            response = self.analyze(client, {"question": "查本期到期未处理的预约。"})
             self.assertEqual(response.json()["data"]["model_status"], "disabled")
             transport.assert_not_called()
 
         with model_settings(), patch(TRANSPORT, side_effect=TimeoutError) as transport:
             with patch("adc.reporting.assistant_service.MODEL_ACCOUNT_LIMIT", 1):
-                first = self.analyze(client, {"metric": "unprocessed"})
+                first = self.analyze(client, {"question": "查本期到期未处理的预约。"})
                 self.assertEqual(first.json()["data"]["model_status"], "unavailable")
-                later = self.analyze(client, {"metric": "unprocessed"})
+                later = self.analyze(client, {"question": "重点看未处理数。"})
                 self.assertEqual(later.json()["data"]["model_status"], "limit_reached")
             self.assertEqual(transport.call_count, 1)
         self.assertTrue(later.json()["data"]["periods"][0]["reference"])
@@ -315,9 +319,9 @@ class OperationsAssistantTests(TestCase):
     def test_analysis_replays_semantic_selection_and_preserves_outbound_budget(self):
         client = self.login()
         with model_settings(), patch(TRANSPORT, side_effect=TimeoutError) as transport:
-            original = self.analyze(client, {"metric": "attendance_rate", "clinic_ids": [2, 1]}, key="same-analysis")
+            original = self.analyze(client, {"question": "实际就诊率是多少？", "clinic_ids": [2, 1]}, key="same-analysis")
             recovered = client.get(ROOT + "analysis/by-action", HTTP_IDEMPOTENCY_KEY="same-analysis")
-            duplicate = self.analyze(client, {"question": "实际就诊率", "clinic_ids": [1, 2]}, key="same-analysis")
+            duplicate = self.analyze(client, {"question": "实际就诊率是多少？", "clinic_ids": [1, 2]}, key="same-analysis")
             conflicting = self.analyze(client, {"metric": "unprocessed"}, key="same-analysis")
             self.assertEqual(original.status_code, 200, original.content)
             self.assertEqual(recovered.json()["data"], original.json()["data"])
@@ -325,7 +329,7 @@ class OperationsAssistantTests(TestCase):
             self.assertEqual(conflicting.json()["error"]["code"], "IDEMPOTENCY_CONFLICT")
             self.assertEqual(transport.call_count, 1)
 
-            fresh = self.analyze(client, {"metric": "attendance_rate"}, key="fresh-analysis")
+            fresh = self.analyze(client, {"question": "实际就诊率是多少？"}, key="fresh-analysis")
             self.assertNotEqual(fresh.json()["data"]["analysis_id"], original.json()["data"]["analysis_id"])
             self.assertEqual(transport.call_count, 2)
 
@@ -374,27 +378,24 @@ class OperationsAssistantTests(TestCase):
             {"ADC_ENV": "test", "ADC_ASSISTANT_SYNTHETIC_ENV": "test"},
         ):
             with self.subTest(config=config), model_settings(**config), patch(TRANSPORT) as transport:
-                result = self.analyze(client, {"metric": "attendance_rate"})
+                result = self.analyze(client, {"question": "看看实际到诊人数。"})
                 self.assertEqual(result.json()["data"]["model_status"], "disabled")
                 transport.assert_not_called()
 
     def test_truncated_transport_falls_back_and_model_cannot_hide_data_limits(self):
         client = self.login()
         with model_settings(), patch(TRANSPORT, side_effect=IncompleteRead(b"private-response")):
-            truncated = self.analyze(client, {"metric": "attendance_rate", "clinic_ids": [1]})
+            truncated = self.analyze(client, {"question": "算一下就诊率。", "clinic_ids": [1]})
         self.assertEqual(truncated.status_code, 200, truncated.content)
         self.assertEqual(truncated.json()["data"]["model_status"], "unavailable")
         self.assertNotContains(truncated, "private-response")
 
-        replies = [
-            model_message(tool_calls=[tool_call("get_summary", {"period": "current"})]),
-            model_message(content={"observations": ["attendance"], "questions": [], "sources": ["FR-603"]}),
-        ]
-        with model_settings(), patch(TRANSPORT, side_effect=replies):
+        with model_settings(), patch(TRANSPORT) as transport:
             verified = self.analyze(client, {"metric": "attendance_rate", "clinic_ids": [1]})
+            transport.assert_not_called()
         self.assertEqual(verified.status_code, 200, verified.content)
         result = verified.json()["data"]
-        self.assertEqual(result["mode"], "deepseek")
+        self.assertEqual(result["mode"], "template")
         self.assertIn("no_denominator", [item["id"] for item in result["observations"]])
         self.assertIn("unprocessed_reason", [item["id"] for item in result["questions"]])
 
@@ -432,7 +433,7 @@ class ConcurrentOperationsAssistantTests(TransactionTestCase):
                 try:
                     return worker_client.post(
                         ROOT + "analysis",
-                        {**FILTERS, "clinic_ids": [clinic.pk], "metric": "attendance_rate"},
+                        {**FILTERS, "clinic_ids": [clinic.pk], "question": "可以查看当前门店的实际到诊情况吗？"},
                         content_type="application/json", HTTP_IDEMPOTENCY_KEY="race-same-analysis",
                     )
                 finally:

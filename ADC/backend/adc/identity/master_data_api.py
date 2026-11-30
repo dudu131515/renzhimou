@@ -17,8 +17,8 @@ from adc.common.serializers import ID, values
 from adc.identity.admin_api import clinic_choices, clinic_summary
 from adc.identity.audit import record_event
 from adc.identity.master_data_write import lock_master_rows, write_master_row
-from adc.identity.models import Clinic, Employee, EmployeeRole
-from adc.identity.permissions import ACCESS_ADMIN_ROLE
+from adc.identity.models import Clinic, Employee
+from adc.identity.permissions import ACCESS_ADMIN_ROLE, dentist_clinic_grants
 from adc.reporting.period_locks import BUSINESS_ZONE
 from adc.scheduling.models import DentalChair, DentalChairUnavailability, EmployeeQualification, Qualification
 
@@ -141,7 +141,7 @@ def update_qualification(request, pk):
 
 
 def dentist_choices():
-    grants = EmployeeRole.objects.filter(role__role_code="DENTIST", scope_clinic__isnull=False).values("employee_id")
+    grants = dentist_clinic_grants().values("employee_id")
     return Employee.objects.filter(Q(job_code=Employee.Job.DENTIST) | Q(pk__in=grants), status="ACTIVE")
 
 

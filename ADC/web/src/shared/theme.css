@@ -54,7 +54,6 @@ input:focus-visible,select:focus-visible,textarea:focus-visible { border-color: 
 .rail-account-name { display: grid; gap: 3px; min-width: 0; }
 .rail-account strong { font-size: 13px; }
 .rail-account small { color: #aec1cc; font-size: 11px; }
-.rail-account .rail-admin-label { color: #a4ded3; }
 .rail-permissions { margin: 12px 0 4px; border-radius: 9px; padding: 10px; background: #233c4c; }
 .rail-permissions dl, .rail-permissions p { margin: 7px 0 0; font-size: 12px; }
 .rail-permissions dl > div + div { margin-top: 7px; }

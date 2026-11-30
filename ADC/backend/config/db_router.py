@@ -1,5 +1,5 @@
 class ADCDatabaseRouter:
-    runtime_labels = {"sessions", "django_cache"}
+    runtime_labels = {"sessions", "django_cache", "knowledge", "advisor"}
 
     def db_for_read(self, model, **hints):
         return self.database_for(model)

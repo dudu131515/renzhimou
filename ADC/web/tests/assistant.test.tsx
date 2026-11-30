@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { AssistantPanel } from "../src/features/operations/AssistantPanel";
 import { OperationsPage } from "../src/features/operations/OperationsPage";
 import { OperationsReport } from "../src/features/operations/OperationsReport";
 
@@ -171,4 +172,78 @@ test("the standalone assistant sends typed text to Django and renders a conversa
   expect(await screen.findByText("Django 授权分析已返回")).toBeTruthy();
   expect(JSON.parse(String(fetcher.mock.calls.find(([path])=>path.endsWith("/analysis"))?.[1].body)).question).toBe("查看实际就诊率");
   expect(screen.getByRole("log",{name:"经营对话"})).toBeTruthy();
+});
+
+test("free-form turns show the model answer and keep their context until a new conversation", async () => {
+  const prompts = ["好几家门店看起来都很忙，先从哪家核实经营压力？", "那另一家呢？", "接着看看哪些支出值得核实。"];
+  const answers = ["先核对合成甲店的诊疗成本。", "合成乙店可以先核对就诊与净实收的差异。", "可以从诊疗成本与经营费用两类入手。"];
+  const submissions: Record<string, unknown>[] = [];
+  const fetcher = vi.fn(async (path: string, options: RequestInit) => {
+    if (path.endsWith("/csrf")) return response({ csrf_token: "demo" });
+    if (path.includes("/suggestions?")) return response({ clinics: identity.clinics, suggestions: [] });
+    if (path.endsWith("/analysis")) {
+      const index = submissions.push(JSON.parse(String(options.body))) - 1;
+      return response({
+        analysis_id: "dialogue-" + index, metric: null, mode: "agent", model_status: "success", as_of: cutoff,
+        scope: { clinic_ids: ["1", "2"], dentist_ids: [] }, periods: [], comparison: null,
+        answer: answers[index], observations: [], questions: [], sources: [], next_steps: [],
+        tables: index === 1 ? [{ title: "原报表数据", columns: ["门店", "缺失数据"], rows: [["合成乙店", 0]] }] : [],
+      });
+    }
+    throw new Error(path);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<OperationsPage identity={identity} clinicId="" path="/operations/assistant" section="/operations" open={() => {}} />);
+
+  for (const index of [0, 1, 2]) {
+    if (index === 2) {
+      expect(screen.getByText(prompts[0])).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "新对话" }));
+      expect(screen.queryByText(prompts[0])).toBeNull();
+    }
+    fireEvent.change(screen.getByRole("textbox", { name: "经营问题" }), { target: { value: prompts[index] } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(answers[index])).toBeTruthy();
+    if (index === 1) {
+      expect(screen.getByRole("table", { name: "原报表数据" })).toBeTruthy();
+      expect(screen.getByRole("cell", { name: "0" })).toBeTruthy();
+    }
+  }
+  expect(submissions.map(body => body.question)).toEqual(prompts);
+  expect(submissions.map(body => body.previous_analysis_id)).toEqual([undefined, "dialogue-0", undefined]);
+  expect(submissions[1]).toEqual({ question: prompts[1], previous_analysis_id: "dialogue-0" });
+});
+
+test("a degraded free-form answer links its signed report and displays policy citations", async () => {
+  const period = { ...selection, as_of: cutoff, scope: { clinic_ids: ["1"], dentist_ids: [] },
+    reference: "signed-current", metrics: [] };
+  const fetcher = vi.fn(async (path: string) => {
+    if (path.endsWith("/csrf")) return response({ csrf_token: "demo" });
+    if (path.includes("/suggestions?")) return response({ clinics: identity.clinics,
+      suggestions: [{ id: "weekly_attendance", label: "对比两店就诊率", selection }] });
+    if (path.endsWith("/analysis")) return response({
+      analysis_id: "fallback", metric: "attendance_rate", mode: "degraded", model_status: "timeout", as_of: cutoff,
+      scope: period.scope, periods: [period], comparison: null,
+      answer: "已取回报表，请在本期实际就诊率中核对。", observations: [], questions: [],
+      sources: [
+        { id: "report-0", title: "门店履约报表", excerpt: "统计实际就诊。", reference: period.reference },
+        { id: "FR-208", title: "取消与退款", excerpt: "核对预约金退款条件。", reference: "specs/001-adc-system/spec.md#L144" },
+      ], next_steps: [],
+    });
+    throw new Error(path);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const openOriginal = vi.fn();
+  render(<AssistantPanel accountId="8" context="" openOriginal={openOriginal} workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: "对比两店就诊率" }));
+  expect((screen.getByRole("textbox", { name: "经营问题" }) as HTMLTextAreaElement).value).toBe("对比两店就诊率");
+  expect(fetcher.mock.calls.some(([path]) => path.endsWith("/analysis"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(await screen.findByText("已取回报表，请在本期实际就诊率中核对。")).toBeTruthy();
+  expect(screen.getByText("模型暂不可用 · 报表摘要")).toBeTruthy();
+  fireEvent.click(screen.getByText("统计与制度来源"));
+  expect(screen.getByText("门店履约报表")).toBeTruthy();
+  expect(screen.getByText("specs/001-adc-system/spec.md#L144")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看原报表" }));
+  expect(openOriginal).toHaveBeenCalledWith("signed-current", expect.any(HTMLButtonElement));
 });

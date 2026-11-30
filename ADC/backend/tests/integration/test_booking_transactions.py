@@ -73,7 +73,10 @@ class FinalChairConcurrencyTests(TransactionTestCase):
         finish = start + timedelta(minutes=30)
         fixtures = []
         for index in (1, 2):
-            dentist = Employee.objects.create(employee_no=f"ADC-RACE-D{index}", full_name="合成牙医")
+            dentist = Employee.objects.create(
+                employee_no=f"ADC-RACE-D{index}", full_name="合成牙医",
+                job_code=Employee.Job.DENTIST, home_clinic=clinic,
+            )
             patient = Patient.objects.create(
                 patient_no=f"ADC-RACE-P{index}", full_name="合成患者", birth_date="1980-01-01", billing_address="合成地址",
                 phone="000000000", emergency_name="合成联系人", emergency_phone="000000001",

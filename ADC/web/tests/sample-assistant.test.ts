@@ -88,10 +88,16 @@ test("a policy question returns sourced rules without querying appointment or fi
   });
 });
 
-test("an unrecognized prompt asks for a selection and empty rates stay inapplicable", () => {
+test("the public preview explains its limits for a free-form question and retains the sample context", () => {
   const assistant = createSampleAssistant();
-  expect(() => assistant("/analysis", "POST", query, { ...dates, question: "经营情况如何？" }, report))
-    .toThrow("请通过选项补全门店、统计期间和指标。");
+  const first = assistant("/analysis", "POST", query, {
+    ...dates, clinic_ids: ["river"], question: "经营情况如何？",
+  }, report) as { analysis_id: string };
+  expect(first).toMatchObject({ mode: "degraded", answer: expect.stringContaining("请指定门店、期间") });
+  expect(assistant("/analysis", "POST", query, { previous_analysis_id: first.analysis_id,
+    question: "有别的因素需要排查吗？" }, report)).toMatchObject({
+    mode: "degraded", scope: { clinic_ids: ["river"] }, date_from: dates.date_from,
+  });
   expect(assistant("/analysis", "POST", query, { metric: "attendance_rate",
     date_from: "2026-11-01", date_to: "2026-11-02",
     comparison_date_from: dates.date_from, comparison_date_to: dates.date_to }, report)).toMatchObject({

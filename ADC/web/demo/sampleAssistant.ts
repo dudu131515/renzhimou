@@ -83,7 +83,7 @@ function comparisonDates(bounds: Bounds) {
 
 function scopeOf(clinicFilter: unknown, dentistFilter: unknown): Scope {
   const selected = toList(clinicFilter);
-  if (selected.some(id => !clinicIds.includes(id))) problem(403, "PERMISSION_DENIED", "请选择可查询的样例门店。");
+  if (selected.some(id => !clinicIds.includes(id))) problem(403, "PERMISSION_DENIED", "请选择有经营查询权限的门店。");
   return { clinic_ids: selected.length ? selected : clinicIds, dentist_ids: toList(dentistFilter) };
 }
 
@@ -125,10 +125,10 @@ function interpretation(body: Body) {
   const metric = specialMetric(question) ?? (question
     ? (Object.keys(metrics) as Metric[]).find(key => metrics[key].test(question))
     : (Object.keys(metrics) as Metric[]).find(key => key === body.metric));
-  if (!metric) problem(400, question ? "QUESTION_NEEDS_SELECTION" : "VALIDATION_ERROR", "请通过选项补全门店、统计期间和指标。");
+  if (!metric && !question) problem(400, "VALIDATION_ERROR", "请输入经营问题或选择报表指标。");
   const ranges = [...question.matchAll(/(\d{4}-\d{2}-\d{2})(?:至|到|~)(\d{4}-\d{2}-\d{2})/g)];
   const current = ranges[0] ? dateBounds(ranges[0][1], ranges[0][2])
-    : dateBounds(String(body.date_from ?? ""), String(body.date_to ?? ""));
+    : dateBounds(String(body.date_from ?? sampleDates.date_from), String(body.date_to ?? sampleDates.date_to));
   if (question.includes("本月") || question.includes("当月")) current.date_from = current.date_to.slice(0, 8) + "01";
   const prior = ranges[1] ? dateBounds(ranges[1][1], ranges[1][2])
     : body.comparison_date_from || body.comparison_date_to
@@ -309,7 +309,7 @@ function guidance(metric: Metric, reports: Report[]) {
 }
 
 export function createSampleAssistant() {
-  const results = new Map<string, { result: unknown; reports: Report[] }>();
+  const results = new Map<string, { result: Bounds & { scope: Scope }; reports: Report[] }>();
   const actions = new Map<string, string>();
 
   return function sampleAssistant(suffix: string, method: string, query: URLSearchParams, body: Body,
@@ -330,9 +330,26 @@ export function createSampleAssistant() {
     }
     if (method !== "POST" || suffix !== "/analysis") return undefined;
 
-    const { metric, scope, current, prior } = interpretation(body);
+    const previous = typeof body.previous_analysis_id === "string" ? results.get(body.previous_analysis_id)?.result : undefined;
+    const { metric, scope, current, prior } = interpretation({
+      date_from: previous?.date_from, date_to: previous?.date_to,
+      clinic_ids: previous?.scope.clinic_ids, dentist_ids: previous?.scope.dentist_ids,
+      ...body,
+    });
     const analysis_id = crypto.randomUUID().replaceAll("-", "");
-    const reports: Report[] = [], periods = [];
+    const reports: Report[] = [];
+    const periods: (Bounds & Pick<Report, "as_of" | "scope"> & { reference: string; metrics: unknown[] })[] = [];
+    if (!metric) {
+      const result = {
+        analysis_id, metric: null, ...current, scope, as_of: sampleCutoff, periods,
+        answer: "当前问题未匹配报表指标。请指定门店、期间或需要核对的经营指标。",
+        comparison: null, observations: [], questions: [], sources: [], next_steps: [],
+        mode: "degraded", model_status: "disabled",
+      };
+      results.set(analysis_id, { result, reports });
+      if (actionKey) actions.set(actionKey, analysis_id);
+      return result;
+    }
     let comparison = null;
     if (metric !== "deposit_refund" && metric !== "report_rules") {
       for (const [index, bounds] of (prior ? [current, prior] : [current]).entries()) {

@@ -14,9 +14,12 @@ from adc.common.http import ApiProblem, success, translate_integrity_error
 from adc.common.idempotency import OperationKey
 from adc.common.serializers import ID, values
 from adc.identity.audit import record_event
+from adc.identity.clinic_coverage import require_dentist_handoff
 from adc.identity.master_data_write import write_master_row
 from adc.identity.models import AppRole, AuditLog, Clinic, Employee, EmployeeRole, UserAccount
-from adc.identity.permissions import ACCESS_ADMIN_ROLE, HQ_ROLES, LOCAL_ROLES, current_principal
+from adc.identity.permissions import (
+    ACCESS_ADMIN_ROLE, HQ_ROLES, LOCAL_ROLES, current_principal, grant_job, staff_job, staff_scope,
+)
 
 
 PRESET_ROLES = LOCAL_ROLES | {"HQ_SCHEDULER", "HQ_CATALOG", "HQ_OPERATIONS_QUERY"}
@@ -167,32 +170,38 @@ def update_clinic(request, clinic_id):
 def access_directory(request):
     request.user.require(ACCESS_ADMIN_ROLE)
     role_rows = EmployeeRole.objects.order_by("role__role_code", "scope_clinic_id").values_list(
-        "employee_id", "role__role_code", "scope_clinic_id",
+        "employee_id", "role__role_code", "scope_clinic_id", "scope_clinic__status",
     )
-    protected = set()
-    scoped_grants, permissions = {}, {}
-    for employee_id, role_code, clinic_id in role_rows:
-        managed = deployment_managed(role_code, clinic_id)
-        if managed:
-            protected.add(employee_id)
-        grant = {"role_code": role_code, "clinic_id": str(clinic_id) if clinic_id is not None else None}
-        if (role_code in LOCAL_ROLES and clinic_id is not None) or role_code in HQ_ROLES or (
-            role_code == ACCESS_ADMIN_ROLE and clinic_id is None
-        ):
-            permissions.setdefault(employee_id, []).append({**grant, "managed_by_deployment": managed})
-        if role_code in PRESET_ROLES and clinic_id is not None:
-            scoped_grants.setdefault(employee_id, []).append(grant)
+    grants_by_employee = {}
+    for employee_id, role_code, clinic_id, status in role_rows:
+        grants_by_employee.setdefault(employee_id, []).append((role_code, clinic_id, status))
 
     employees = []
     for employee in Employee.objects.select_related("home_clinic", "useraccount").order_by("employee_no"):
         account = getattr(employee, "useraccount", None)
         account_status = account.status if account else None
         other_employee = employee.pk != request.user.employee_id
+        rows = grants_by_employee.get(employee.pk, [])
+        effective_job, effective_grants = staff_scope(employee, rows)
+        protected = any(deployment_managed(role, clinic) for role, clinic, _ in rows)
+        grants = [
+            {"role_code": role, "clinic_id": str(clinic)} for role, clinic, _ in rows
+            if role in PRESET_ROLES and clinic is not None and (role, clinic) != (employee.job_code, employee.home_clinic_id)
+        ]
+        permissions = [
+            {"role_code": role, "clinic_id": str(clinic) if clinic is not None else None,
+             "managed_by_deployment": deployment_managed(role, clinic)}
+            for role, clinic in sorted(effective_grants, key=lambda row: (row[0], row[1] or 0))
+        ]
         employees.append({
             **employee_profile(employee), "employee_id": str(employee.pk), "account_status": account_status,
-            "can_manage_account": other_employee and employee.pk not in protected and account_status in ACCOUNT_STATUSES,
-            "can_manage_grants": other_employee, "can_manage_profile": other_employee,
-            "grants": scoped_grants.get(employee.pk, []), "permissions": permissions.get(employee.pk, []),
+            "effective_job_code": effective_job,
+            "can_manage_account": other_employee and not protected and account_status in ACCOUNT_STATUSES,
+            "can_manage_grants": other_employee,
+            "can_manage_profile": other_employee and (
+                not protected or (employee.job_code is None and effective_job == Employee.Job.HEADQUARTERS)
+            ),
+            "grants": grants, "permissions": permissions,
         })
     return success({
         "clinics": [clinic_summary(clinic) for clinic in clinic_choices()],
@@ -343,7 +352,7 @@ def employee_grants(request, employee_id):
     data = dict(payload.validated_data)
     role_code, clinic_id = data["role_code"], data["clinic_id"]
     if role_code not in PRESET_ROLES:
-        raise ApiProblem(403, "PERMISSION_DENIED", "该角色由部署配置维护。")
+        raise ApiProblem(403, "PERMISSION_DENIED", "该功能权限由部署配置维护。")
     operation = OperationKey.from_request(request, command="EMPLOYEE_SCOPE_CHANGED", target={"employee_id": employee_id})
 
     with transaction.atomic():
@@ -353,14 +362,24 @@ def employee_grants(request, employee_id):
             return change_result(AuditLog.objects.get(pk=prior_id))
         role = get_object_or_404(AppRole, role_code=role_code)
         clinic = get_object_or_404(Clinic.objects.select_for_update(no_key=True), pk=clinic_id)
-        if data["granted"] and clinic.status != "ACTIVE":
-            raise ApiProblem(409, "RESOURCE_CONFLICT", "停用门店不能新增授权。")
         grants = EmployeeRole.objects.filter(employee_id=employee_id, role=role, scope_clinic=clinic)
         existed = grants.exists()
         require_expected_state(existed, data["expected_granted"], data["granted"])
         if data["granted"]:
+            employee = Employee.objects.get(pk=employee_id)
+            job = staff_job(employee.job_code, EmployeeRole.objects.filter(employee=employee).values_list(
+                "role__role_code", "scope_clinic_id",
+            ))
+            if job != grant_job(role_code, clinic_id):
+                raise ApiProblem(403, "PERMISSION_DENIED", "只能授予所属岗位对应的功能权限。")
+            if clinic.status != "ACTIVE" or employee.home_clinic_id == clinic_id:
+                raise ApiProblem(409, "RESOURCE_CONFLICT", "只能向其他启用门店新增授权。")
             grants.create(employee_id=employee_id, role=role, scope_clinic=clinic)
         else:
+            if role_code == Employee.Job.DENTIST:
+                employee = Employee.objects.get(pk=employee_id)
+                require_dentist_handoff(employee, job_code=employee.job_code, home_clinic_id=employee.home_clinic_id,
+                                        removed_grants=set(grants.values_list("pk", flat=True)))
             grants.delete()
 
         scope = {"role_code": role_code, "clinic_id": str(clinic.pk)}
@@ -424,16 +443,31 @@ def change_employee_profile(request, employee_id):
         expected = (data["expected_job_code"], data["expected_home_clinic_id"])
         desired = (data["job_code"], data["home_clinic_id"])
         require_expected_state(current, expected, desired)
+        grants = EmployeeRole.objects.filter(employee_id=employee_id)
+        rows = list(grants.values_list("pk", "role__role_code", "scope_clinic_id"))
+        effective_job = staff_job(employee.job_code, [(role, clinic) for _, role, clinic in rows])
+        if any(deployment_managed(role, clinic) for _, role, clinic in rows) and desired[0] != effective_job:
+            raise ApiProblem(403, "PERMISSION_DENIED", "调整该员工的岗位前须更新部署维护的功能权限。")
         if desired[1] is not None and current[1] != desired[1]:
             get_object_or_404(Clinic.objects.select_for_update(), pk=desired[1], status="ACTIVE")
+        removed = [(grant_id, role, clinic) for grant_id, role, clinic in rows
+                   if role in PRESET_ROLES and clinic is not None and (
+                       grant_job(role, clinic) != desired[0] or (clinic == current[1] and clinic != desired[1])
+                   )]
+        revoked_ids = {grant_id for grant_id, _, _ in removed}
+        require_dentist_handoff(employee, job_code=desired[0], home_clinic_id=desired[1], removed_grants=revoked_ids)
+        if revoked_ids:
+            grants.filter(pk__in=revoked_ids).delete()
         employee.job_code, employee.home_clinic_id = desired
         employee.save(update_fields=["job_code", "home_clinic"])
         before = {"job_code": current[0], "home_clinic_id": str(current[1]) if current[1] is not None else None}
         after = {"job_code": desired[0], "home_clinic_id": str(desired[1]) if desired[1] is not None else None,
                  "reason": data["reason"]}
+        if removed:
+            after["revoked_grants"] = [{"role_code": role, "clinic_id": str(clinic)} for _, role, clinic in removed]
         event = record_event(
             account_id=request.user.account_id, action="EMPLOYEE_PROFILE_CHANGED", target_type="employee",
-            target_id=employee_id, visible_fields=("job_code", "home_clinic_id", "reason"), before=before, after=after,
+            target_id=employee_id, visible_fields=after.keys(), before=before, after=after,
         )
         operation.record_result(event.pk, data)
         return change_result(event)
@@ -448,7 +482,7 @@ def employee_history(request, employee_id):
         "EMPLOYEE_ACCOUNT_CREATED": ("account_status",),
         "EMPLOYEE_SCOPE_CHANGED": ("clinic_id", "role_code", "granted"),
         "EMPLOYEE_ACCOUNT_STATUS_CHANGED": ("status",),
-        "EMPLOYEE_PROFILE_CHANGED": ("job_code", "home_clinic_id"),
+        "EMPLOYEE_PROFILE_CHANGED": ("job_code", "home_clinic_id", "revoked_grants"),
     }
     events = AuditLog.objects.filter(
         action__in=fields, target_type="employee", target_id=employee_id,

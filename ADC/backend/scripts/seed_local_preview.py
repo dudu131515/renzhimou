@@ -47,7 +47,11 @@ def seed():
         ("MANAGER-A", Employee.Job.CLINIC_MANAGER, 1), ("MANAGER-B", Employee.Job.CLINIC_MANAGER, 2),
     )
     for suffix, job, clinic in profiles:
-        Employee.objects.filter(employee_no="ADC-DEMO-" + suffix).update(job_code=job, home_clinic_id=clinic)
+        employee_no = "ADC-DEMO-" + suffix
+        Employee.objects.filter(employee_no=employee_no).update(job_code=job, home_clinic_id=clinic)
+        EmployeeRole.objects.filter(
+            employee__employee_no=employee_no, role__role_code=job, scope_clinic_id=clinic,
+        ).delete()
     office = Employee.objects.filter(employee_no__in=[
         "ADC-DEMO-SCHEDULER", "ADC-DEMO-CATALOG", "ADC-DEMO-REPORTS", "ADC-DEMO-CALCULATE",
         "ADC-DEMO-REVIEW", "ADC-DEMO-CONFIRM",
@@ -66,8 +70,6 @@ def seed():
                                      job_code=Employee.Job.DENTIST, home_clinic_id=1)
     second_doctor_account = UserAccount.objects.create(employee=doctor, login_identity="demo.dentist-center2")
     roles[second_doctor_account.login_identity] = second_doctor_account.pk
-    grant = EmployeeRole.objects.filter(employee_id=1, role__role_code="DENTIST", scope_clinic_id=1).get()
-    EmployeeRole.objects.create(employee=doctor, role_id=grant.role_id, scope_clinic_id=1)
     chairs = [DentalChair.objects.create(clinic_id=1, chair_no=f"A-{number:02d}") for number in range(1, 5)]
     branch_chair = DentalChair.objects.create(clinic_id=2, chair_no="B-01")
     materials = []

@@ -42,6 +42,29 @@ test("the common timeline aligns appointments and removes candidates during a cl
   expect(picked).toHaveBeenCalledWith({dentistId:"5",time:"10:30"});
 });
 
+test.each(["CANCELLED", "COMPLETED"])("a %s record keeps a reopened slot selectable alongside the record", status => {
+  const date = "2035-06-04";
+  const shift = {shift_id:"8", dentist_id:"4", clinic_id:"1", status:"PUBLISHED",
+    start_at:date+"T09:00:00+08:00", end_at:date+"T10:00:00+08:00"};
+  const openRecord = vi.fn();
+  const pick = vi.fn();
+  render(<DaySchedule date={date} status="" names={new Map([["4","牙医甲"]])}
+    board={{shifts:[shift], appointments:[{...shift, appointment_id:"20", appointment_no:"ADC-20", status,
+      end_at:date+"T09:30:00+08:00"}]}} asOf={Date.parse(date+"T08:00:00+08:00")}
+    onAppointment={openRecord} onCandidate={pick} />);
+  const record = screen.getByRole("button",{name:/ADC-20/});
+  const slot = screen.getByRole("button",{name:/^09:00.*候选空档/});
+  expect(record.style.top).toBe(slot.style.top);
+  expect(record.style.width).toContain("50%");
+  expect(slot.style.width).toContain("50%");
+  expect(record.style.left).not.toBe(slot.style.left);
+  expect(screen.getByRole("button",{name:/^09:30.*候选空档/}).style.width).toContain("100%");
+  fireEvent.click(record);
+  fireEvent.click(slot);
+  expect(openRecord).toHaveBeenCalledWith("20");
+  expect(pick).toHaveBeenCalledWith({dentistId:"4",time:"09:00"});
+});
+
 test("published shifts without appointments offer a prefilled booking preference and real options check", async () => {
   window.history.replaceState({}, "", "/schedule?date=2035-06-04&clinic=1&status=CANCELLED");
   let options: URLSearchParams | undefined;

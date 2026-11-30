@@ -96,6 +96,6 @@ python backend/manage.py shell --verbosity 0 -c "import runpy; runpy.run_path('b
 
 在本文件的空本地合成库流程中，新增账号 demo.access、demo.reports 和 demo.reports-a 分别用于人员授权、双店经营、单店经营。使用前台账号核对首页业务入口旁的红点和「收费与日结 → 日结对账」。选择昨天可核对中心门诊 80.00 元诊疗到账和一笔仍待处理的模拟收款。以合成患者陈晓雨打开「我的 → 诊疗费用单」，核对 ADC-DEMO-INV-120 已收 80.00 元、尚欠 100.00 元。
 
-从「经营与配置 → 经营智能助手」打开按授权范围推荐问题的对话工作区。选择双店对比后可指定昨天当天为本期、八天前当天为对比期，两店分别由 6/8 到 4/8、由 2/4 到 3/4。两期均可查看原报表。单店账号只能分析中心门诊。省略外部模型配置时，可直接演示本地报表解读和来源回查。
+从「经营与配置 → 经营智能助手」直接输入一个经营问题，再用同一对话追问其他期间或解释统计口径。合成样例可用昨天和八天前核对实际就诊率，中心门诊分别为 4/8 和 6/8，滨江分别为 3/4 和 2/4。两期均可查看原报表。单店查询账号只能分析授权门店。省略外部模型配置时，显示本地知识出处和报表降级提示。
 
-以实际 DeepSeek 验收时，在启动 Django 的私有环境配置 ADC_ASSISTANT_DEEPSEEK_ENABLED=1，ADC_ASSISTANT_SYNTHETIC_ENV、ADC_ASSISTANT_SYNTHETIC_HOST、ADC_ASSISTANT_SYNTHETIC_PORT、ADC_ASSISTANT_SYNTHETIC_DB 填实际专用合成环境、主机、端口和业务库名，ADC_DEEPSEEK_API_KEY 由服务环境注入。默认模型和可配置项见部署示例。启用后在操作页面手动提交一次，再核对结果、用量审计及原报表入口。密钥存放于服务环境，课程仓库和小程序均不存放。
+实际调用 DeepSeek 时，在启动 Django 的私有环境设置 ADC_ASSISTANT_DEEPSEEK_ENABLED=1，将 ADC_ASSISTANT_SYNTHETIC_ENV、ADC_ASSISTANT_SYNTHETIC_HOST、ADC_ASSISTANT_SYNTHETIC_PORT、ADC_ASSISTANT_SYNTHETIC_DB 设为专用合成环境及库的连接参数。ADC_DEEPSEEK_API_KEY 由服务环境注入。验收应检查自然语言回答、模型所选工具、连续追问、知识和报表来源、跨店拒绝与模型故障降级。密钥保留在私有服务配置中。

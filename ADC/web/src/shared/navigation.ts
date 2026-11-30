@@ -30,9 +30,13 @@ export function canWorkAt(identity: StaffIdentity, role: string, clinic: string)
 }
 export const dailyRoles = ["FRONT_DESK", "DENTIST", "CLINIC_MANAGER", "HQ_SCHEDULER"];
 export const performanceRoles = ["HQ_OPERATIONS_QUERY", "HQ_PERFORMANCE_CALCULATE", "HQ_PERFORMANCE_REVIEW", "HQ_PERFORMANCE_CONFIRM"];
-export const roleNames: Record<string, string> = { FRONT_DESK: "诊所前台", DENTIST: "责任牙医", CLINIC_MANAGER: "诊所主管",
-  HQ_SCHEDULER: "总部排班", HQ_CATALOG: "项目管理", HQ_OPERATIONS_QUERY: "经营查询",
+export const roleNames: Record<string, string> = { FRONT_DESK: "预约、患者档案与收费", DENTIST: "接诊与诊疗记录", CLINIC_MANAGER: "门诊运营与审批",
+  HQ_SCHEDULER: "跨店排班", HQ_CATALOG: "项目管理", HQ_OPERATIONS_QUERY: "经营查询",
   HQ_PERFORMANCE_CALCULATE: "绩效核算", HQ_PERFORMANCE_REVIEW: "绩效复核", HQ_PERFORMANCE_CONFIRM: "绩效确认", HQ_ACCESS_ADMIN: "系统管理" };
+
+export function capabilityMatchesJob(job: JobCode | null | undefined, code: string) {
+  return job === "HEADQUARTERS" ? Object.hasOwn(roleNames, code) && code.startsWith("HQ_") : job === code;
+}
 
 export function hasAccessAdministration(identity: StaffIdentity) {
   return identity.capabilities.includes("HQ_ACCESS_ADMIN") && identity.role_clinic_ids?.HQ_ACCESS_ADMIN === null;
@@ -41,6 +45,14 @@ export function hasAccessAdministration(identity: StaffIdentity) {
 export function hasResourceAdministration(identity: StaffIdentity) {
   return hasAccessAdministration(identity)
     || (identity.capabilities.includes("HQ_CATALOG") && identity.role_clinic_ids?.HQ_CATALOG === null);
+}
+
+export function canManageKnowledge(identity: StaffIdentity) {
+  return identity.job_code === "HEADQUARTERS" && identity.capabilities.some(role => role.startsWith("HQ_"));
+}
+
+export function canUseAdvisor(identity: StaffIdentity) {
+  return typeof identity.job_code === "string" && Object.hasOwn(jobLabels, identity.job_code);
 }
 
 export function hasRole(identity: StaffIdentity, roles: string[], clinic: string) {
@@ -60,7 +72,8 @@ export const navigation: Section[] = [
 export function allowedSections(identity: StaffIdentity, clinic = "") {
   return navigation.filter(section => section.path === "/admin"
     ? hasResourceAdministration(identity)
-    : (!section.roles || hasRole(identity, section.roles, clinic)));
+    : (!section.roles || hasRole(identity, section.roles, clinic)
+      || (section.path === "/operations" && canUseAdvisor(identity))));
 }
 
 const groups: { id: string; label: string; icon: IconName; paths: string[] }[] = [
@@ -130,7 +143,9 @@ export function workspaceTabs(group: ReturnType<typeof groupedNavigation>[number
       ...(hasRole(identity, ["FRONT_DESK","DENTIST","CLINIC_MANAGER"], clinic) ? [{path: "/billing/corrections", label: "更正与审批"}] : []),
     ];
     if (section.path === "/operations") return [
-      ...(canReport ? [{path: "/operations/report", label: "经营总览"}, {path: "/operations/compare", label: "门店对比"}, {path: "/operations/assistant", label: "经营智能助手"}] : []),
+      ...(canReport ? [{path: "/operations/report", label: "经营总览"}, {path: "/operations/compare", label: "门店对比"}] : []),
+      ...(canUseAdvisor(identity) ? [{path: "/operations/advisor", label: "智能经营顾问"}] : []),
+      ...(canManageKnowledge(identity) ? [{path: "/operations/knowledge", label: "知识库管理"}] : []),
       ...(!canReport && canQuarter && !hasRole(identity, ["CLINIC_MANAGER"], clinic)
         ? [{path: "/operations/quarters", label: "绩效管理"}, {path: "/operations/expenses", label: "费用管理"}]
         : [

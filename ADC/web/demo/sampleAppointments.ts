@@ -25,6 +25,7 @@ type Treatment = { treatment_type_id: string; treatment_name: string };
 type Evidence = { appointment_no: string; origin_clinic_id: string; old_start_at: string; old_end_at: string; changed_at: string; reason: string };
 type Seed = {
   appointments: Appointment[];
+  initialShiftIds: Map<string, string>;
   branches: (StaffIdentity["clinics"][number] & {address: string})[];
   doctorId(row: Appointment): string;
   treatment(row: Appointment): Treatment | undefined;
@@ -38,6 +39,11 @@ type Seed = {
   clock: string;
 };
 
+export type CancellationRefund = FundsStatus & {
+  appointment_id: string; clinic_id: string; claim_id: string; deposit_id: string;
+  requested_at: string; reason: string; retained_amount: string | null;
+};
+
 function problem(status: number, message: string): never {
   throw new ApiError(status, {code: status === 404 ? "NOT_FOUND" : status === 403 ? "PERMISSION_DENIED" : "CONFLICT", message});
 }
@@ -48,6 +54,7 @@ const allDay = (row: Appointment, q: URLSearchParams) =>
 
 export function createSampleAppointments(seed: Seed) {
   const { appointments, branches, doctorId, treatment, visit, visitId, chair, treatmentRefund, billStatus, invoiceSummary, id, clock } = seed;
+  const shiftIds = new Map(seed.initialShiftIds);
   const patientDirectory = new Map<string, Patient & { clinic: string }>();
   for (const row of appointments) {
     patientDirectory.set(row.clinic + ":" + row.patientId, {
@@ -57,8 +64,10 @@ export function createSampleAppointments(seed: Seed) {
     });
   }
   const claims = new Map<string, string>();
+  const originalClaims = new Map<string, string>();
   const deposits = new Map<string, NonNullable<AppointmentView["deposit"]>>();
-  const refunds = new Map<string, FundsStatus>();
+  const refunds = new Map<string, CancellationRefund>();
+  const initialClinics = new Map(appointments.map(row => [row.id, row.clinic]));
   const handovers = new Map<string, Evidence[]>();
   const now = Date.parse(clock);
   const coordinators = (actor: SampleActor, row: Appointment) => actor.allowed(coordinatorRoles, row.clinic);
@@ -167,6 +176,14 @@ export function createSampleAppointments(seed: Seed) {
     const advance = hours(Date.parse(appointmentStart(row)) - now);
     return (Number(deposit(row).amount) * (advance >= 24 ? 1 : advance >= 2 ? .5 : 0)).toFixed(2);
   }
+  function recordRefund(row: Appointment, amount: string, reason: string) {
+    const original = deposit(row);
+    const retained = Math.max(0, Number(original.amount) - Number(amount));
+    refunds.set(row.id, {appointment_id: row.id, clinic_id: initialClinics.get(row.id) ?? row.clinic,
+      claim_id: originalClaims.get(row.id) ?? row.id,
+      deposit_id: original.deposit_id, refund_id: id(), amount, reason, requested_at: clock,
+      retained_amount: retained ? retained.toFixed(2) : null, status: Number(amount) ? "SUCCEEDED" : "RETAINED"});
+  }
   function rememberChange(row: Appointment, reason: string) {
     const previous = handovers.get(row.id) ?? [];
     previous.push({appointment_no:row.id, origin_clinic_id:row.clinic, old_start_at:appointmentStart(row),
@@ -221,12 +238,14 @@ export function createSampleAppointments(seed: Seed) {
       row.clinic = slot.clinic_id; row.doctor = slot.dentist_name; row.dentistId = slot.dentist_id; row.date = date;
       row.time = localTime(slot.start_at); row.minutes = (Date.parse(slot.end_at)-Date.parse(slot.start_at))/60_000;
       claims.set(row.id,id());
+      shiftIds.set(row.id,slot.shift_id);
       if (previousPatient && !patient(row.clinic,row.patientId)) patientDirectory.set(row.clinic+":"+row.patientId,{...previousPatient,clinic:row.clinic});
       return projection(row,actor);
     }
     if (action === "no-show" && allowed.includes("review_no_show")) {
       if (!b.patient_absent || !b.clinic_able) problem(400,"请核实患者未到且诊所可履约。");
       row.status = "missed";
+      recordRefund(row, "0.00", "NO_SHOW");
       return projection(row,actor);
     }
     if ((action === "cancel" && canCancel) || (action === "cancellation-review" && allowed.includes("cancellation_review"))) {
@@ -237,13 +256,18 @@ export function createSampleAppointments(seed: Seed) {
       if (actualCause === "CLINIC" && !b.coordination_evidence && !handovers.get(row.id)?.some(item => item.origin_clinic_id === row.clinic))
         problem(400,"请提供本店协调依据。");
       row.status = "cancelled";
-      if (Number(amount)) refunds.set(row.id,{refund_id:id(),amount,status:"SUCCEEDED"});
+      recordRefund(row, amount, actualCause + "_CANCELLATION");
       return projection(row,actor);
     }
     problem(409,"当前状态无法办理该项操作。");
   }
   return {projection, rows, patient, dispatchPatients, dispatchAppointment,
-    establishDeposit(appointmentId: string, claimId: string, payment: NonNullable<AppointmentView["deposit"]>) {
-      claims.set(appointmentId,claimId); deposits.set(appointmentId,payment);
+    cancellationRefunds: () => refunds.values(),
+    shiftId: (appointmentId: string) => shiftIds.get(appointmentId),
+    establishDeposit(appointmentId: string, claimId: string, shiftId: string, payment: NonNullable<AppointmentView["deposit"]>) {
+      const row = appointments.find(item => item.id === appointmentId);
+      if (row) initialClinics.set(appointmentId, row.clinic);
+      originalClaims.set(appointmentId, claimId);
+      claims.set(appointmentId,claimId); shiftIds.set(appointmentId,shiftId); deposits.set(appointmentId,payment);
     }};
 }

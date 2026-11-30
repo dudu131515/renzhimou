@@ -1,4 +1,4 @@
-import { jobLabels, roleNames, type JobCode, type StaffIdentity } from "../src/shared/navigation";
+import { capabilityMatchesJob, dailyRoles, jobLabels, performanceRoles, roleNames, type JobCode, type StaffIdentity } from "../src/shared/navigation";
 import { addDays, localDate as shanghaiDate, localTime } from "../src/features/schedule/types";
 import type { Candidate } from "../src/features/schedule/appointmentTypes";
 import type { Dentist, Shift } from "../src/features/schedule/types";
@@ -19,26 +19,26 @@ export const sampleDate = days[0];
 export const sampleTime = sampleDate + "T15:30:00+08:00";
 
 export const sampleRoles = {
-  visitor: {label:"参观总览", employee:"0", roles:[]},
-  scheduler: {label:"总部管理人员", employee:"6", roles:["HQ_SCHEDULER","HQ_CATALOG","HQ_OPERATIONS_QUERY",
-    "HQ_PERFORMANCE_CALCULATE","HQ_PERFORMANCE_REVIEW","HQ_PERFORMANCE_CONFIRM"]},
-  dentist: {label:"牙医", employee:"1", roles:[]},
-  dentist2: {label:"牙医 · 周宁", employee:"2", roles:[]},
-  dentist3: {label:"牙医 · 何可", employee:"3", roles:[]},
-  dentist4: {label:"牙医 · 顾然", employee:"13", roles:[]},
-  manager: {label:"诊所主管", employee:"5", roles:[]},
-  front: {label:"前台", employee:"4", roles:[]},
-  reports: {label:"总部经营查询", employee:"8", roles:["HQ_OPERATIONS_QUERY"]},
-  calculate: {label:"总部绩效核算", employee:"9", roles:["HQ_PERFORMANCE_CALCULATE"]},
-  review: {label:"总部绩效复核", employee:"10", roles:["HQ_PERFORMANCE_REVIEW"]},
-  confirm: {label:"总部绩效确认", employee:"11", roles:["HQ_PERFORMANCE_CONFIRM"]},
-  catalog: {label:"总部项目管理", employee:"7", roles:["HQ_CATALOG"]},
-  admin: {label:"系统管理员", employee:"12", roles:["HQ_ACCESS_ADMIN"]},
+  visitor: {employee:"0", roles:[]},
+  scheduler: {employee:"6", roles:["HQ_SCHEDULER","HQ_CATALOG","HQ_OPERATIONS_QUERY",
+    "HQ_PERFORMANCE_CALCULATE","HQ_PERFORMANCE_REVIEW","HQ_PERFORMANCE_CONFIRM","HQ_ACCESS_ADMIN"]},
+  dentist: {employee:"1", roles:[]},
+  dentist2: {employee:"2", roles:[]},
+  dentist3: {employee:"3", roles:[]},
+  dentist4: {employee:"13", roles:[]},
+  manager: {employee:"5", roles:[]},
+  front: {employee:"4", roles:[]},
+  reports: {employee:"8", roles:["HQ_OPERATIONS_QUERY"]},
+  calculate: {employee:"9", roles:["HQ_PERFORMANCE_CALCULATE"]},
+  review: {employee:"10", roles:["HQ_PERFORMANCE_REVIEW"]},
+  confirm: {employee:"11", roles:["HQ_PERFORMANCE_CONFIRM"]},
+  catalog: {employee:"7", roles:["HQ_CATALOG"]},
+  admin: {employee:"12", roles:["HQ_ACCESS_ADMIN"]},
 } as const;
 export type SampleRole = keyof typeof sampleRoles;
 const originalBranches: SampleBranch[] = Object.entries(clinics).map(([clinic_id,name], index) => ({
   clinic_id, name, clinic_no:index ? "ADC-B02" : "ADC-A01", status:"ACTIVE",
-  address:index ? "示例大道 56 号" : "示例路 18 号", phone:null, email:null,
+  address:index ? "清漪大道 56 号" : "澄和路 18 号", phone:null, email:null,
 }));
 const editable = ["FRONT_DESK","DENTIST","CLINIC_MANAGER","HQ_SCHEDULER","HQ_CATALOG","HQ_OPERATIONS_QUERY"];
 const grants = (role_code:string, ...ids:string[]) => ids.map(clinic_id=>({role_code,clinic_id}));
@@ -77,7 +77,8 @@ type Body = Record<string,unknown>;
 const shanghaiTime = (value: Date) => localTime(value.toISOString());
 const dateOf = (value:string) => value.slice(0,10);
 const at = (date:string,time:string) => date+"T"+time+":00+08:00";
-const finite = (value:unknown) => Number.isFinite(Number(value));
+const validDate = (value:string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString().slice(0,10) === value;
 function problem(status:number, message:string):never {
   throw new ApiError(status,{code:status===403?"PERMISSION_DENIED":status===409?"CONFLICT":status===404?"NOT_FOUND":"VALIDATION_ERROR",message});
 }
@@ -99,7 +100,7 @@ function version(period_id:string, revision_no:number, status:string, revenue:nu
     ...(original ? {company_delta:Object.fromEntries(Object.keys(current).map(key=>[key,
       (Number(current[key as keyof Company])-Number(original[key as keyof Company])).toFixed(2)])) as Company} : {}),
     unallocated_amount:"0.00",
-    ...(status==="CONFIRMED"?{confirmed_at:at("2026-10-16","11:20"),confirmed_by:"样例总部确认"}:{}),
+    ...(status==="CONFIRMED"?{confirmed_at:at("2026-10-16","11:20"),confirmed_by:sampleRoles.confirm.employee}:{}),
     dentists: [{clinic_id:"central",dentist_id:"1",basis_minutes:"9600",revenue:(revenue*.6).toFixed(2),material_cost:"5700.00",
       operating_cost:(operating*.6).toFixed(2),net_profit:((revenue-9500-operating)*.6).toFixed(2)},
       {clinic_id:"river",dentist_id:"3",basis_minutes:"6400",revenue:(revenue*.4).toFixed(2),material_cost:"3800.00",
@@ -122,7 +123,7 @@ export function createSampleWorkspace() {
   const replay = new Map<SampleRole, Map<string,{signature:string;result:unknown}>>();
   const specialRequirements = new Map<string,string>();
   type Hold = Candidate & {patient_id:string;claim_id:string;status:string;server_time:string;expires_at:string; specialRequirement?:string;
-    payment:{deposit_id:string;amount:string;status:string}; appointment_id?:string;appointment_no?:string};
+    requiredChairKind:string|null;payment:{deposit_id:string;amount:string;status:string}; appointment_id?:string;appointment_no?:string};
   const holds = new Map<string,Hold>();
   const holdActions = new Map<string,Hold>();
   const branches = originalBranches.map(row=>({...row}));
@@ -130,7 +131,7 @@ export function createSampleWorkspace() {
   const employees: SampleEmployee[] = originalEmployees.map(([employee_id,full_name,job_code,home_clinic_id,roles])=>({
     employee_id,full_name,job_code,home_clinic_id,employee_no:"ADC-E"+employee_id.padStart(3,"0"),
     employee_status:employee_id==="16"?"ON_LEAVE":"ACTIVE",account_status:employee_id==="16"?"INACTIVE":"ACTIVE",
-    can_manage_grants:employee_id!=="12",can_manage_account:["1","2","3","4","5","13","14","15","16"].includes(employee_id),
+    can_manage_grants:true,can_manage_account:["1","2","3","4","5","13","14","15","16"].includes(employee_id),
     grants:[...roles],
   }));
   const audits=new Map<string,Audit[]>();
@@ -159,6 +160,7 @@ export function createSampleWorkspace() {
   })));
   shifts.push({shift_id:"799",clinic_id:"central",dentist_id:"2",status:"PUBLISHED",
     start_at:at("2026-11-17","14:00"),end_at:at("2026-11-17","17:00")});
+  const withdrawingShifts = new Set<string>();
   const demands:Demand[]=[1,2,3,4,5,6].map(i=>({demand_id:String(i),clinic_id:i%2?"central":"river",
     start_at:at("2026-11-"+(23+i),"08:00"),end_at:at("2026-11-"+(23+i),"18:00"),
     required_qualification_id:i%3===0?"2":null,required_count:i%2?2:1}));
@@ -178,9 +180,9 @@ export function createSampleWorkspace() {
     source:{adjustment_id:"ADC-ADJ-347",invoice_id:"INV-258",visit_id:"V-108",approver_id:"5",
       signed_amount:"-320.00",approved_at:at("2026-10-13","10:30")}});
   const expenses: {expense_id:string;period_id:string;clinic_id:string;expense_category:string;scope:string;
-    amount:string;evidence_ref:string;dentist_id?:unknown}[] = periods.flatMap(p=>["租赁","设备维护","诊室消毒","水电","行政支持","员工培训"].map((expense_category,i)=>({
+    amount:string;evidence_ref:string;dentist_id:string|null}[] = periods.flatMap(p=>["租赁","设备维护","诊室消毒","水电","行政支持","员工培训"].map((expense_category,i)=>({
     expense_id:p.period_id+"0"+i,period_id:p.period_id,clinic_id:i%2?"river":"central",expense_category,
-    scope:"SHARED",amount:(320+i*230).toFixed(2),evidence_ref:"ADC-EXP-"+p.period_id+"-"+i,
+    scope:"SHARED",amount:(320+i*230).toFixed(2),dentist_id:null,evidence_ref:"ADC-EXP-"+p.period_id+"-"+i,
   })));
   const resources: SampleResource[]=chairs.map((row,index)=>({chair_id:String(index+1),clinic_id:row.clinic,chair_no:row.code,
     chair_kind:"GENERAL",status:"AVAILABLE",unavailability:[]}));
@@ -191,16 +193,29 @@ export function createSampleWorkspace() {
     {price_id:"current"+index,unit_price:row.price.toFixed(2),effective_from:row.date,effective_to:null},
     {price_id:"prior"+index,unit_price:(row.price-5).toFixed(2),effective_from:"2026-01-01",effective_to:row.date},
   ]]));
+  const priceOn = (treatmentId:string, day:string) => prices.get(treatmentId)?.find(version => version.effective_from <= day
+    && (!version.effective_to || day < version.effective_to))?.unit_price ?? null;
+  const catalogView = (row:(typeof standards)[number]) => ({...row,current_unit_price:priceOn(row.treatment_type_id,sampleDate)});
   const clinicName = (clinicId:string) => branches.find(row=>row.clinic_id===clinicId)?.name ?? clinicId;
   const operating = (clinicId:string) => branches.some(row=>row.clinic_id===clinicId && row.status==="ACTIVE");
+  function scopedPermissions(employee: SampleEmployee) {
+    const extra = employee.grants.filter(grant => capabilityMatchesJob(employee.job_code, grant.role_code)
+      && grant.clinic_id !== employee.home_clinic_id && (employee.job_code === "HEADQUARTERS" || operating(grant.clinic_id)));
+    return employee.home_clinic_id && operating(employee.home_clinic_id)
+      ? [{role_code:employee.job_code,clinic_id:employee.home_clinic_id}, ...extra] : extra;
+  }
+  function globalPermissions(employee: SampleEmployee) {
+    return employee.job_code === "HEADQUARTERS" ? globalStaffRoles.get(employee.employee_id) ?? [] : [];
+  }
   const doctorId = (row: Appointment) => row.dentistId ?? employees.find(p=>p.full_name===row.doctor)?.employee_id ?? "";
   const treatment = (row: Appointment) => standards.find(p=>row.treatmentId
     ? p.treatment_type_id===row.treatmentId : p.treatment_name===row.service);
   for (const row of previewAppointments) row.treatmentId=treatment(row)?.treatment_type_id;
+  const appointmentChairKinds = new Map(previewAppointments.map(row => [row.id,treatment(row)?.required_chair_kind ?? null]));
   const master = createSampleMasterData({branches,employees,resources,qualifications,credentials,id,day:sampleDate,verifyChairChange});
   function people(): (Dentist & {clinic_ids:string[]})[] {
     return employees.filter(employee=>employee.employee_status==="ACTIVE").flatMap(employee=>{
-      const clinic_ids=employee.grants.filter(grant=>grant.role_code==="DENTIST" && operating(grant.clinic_id)).map(grant=>grant.clinic_id);
+      const clinic_ids=scopedPermissions(employee).filter(grant=>grant.role_code==="DENTIST").map(grant=>grant.clinic_id);
       return clinic_ids.length ? [{dentist_id:employee.employee_id,name:employee.full_name,clinic_ids,
         qualifications:master.qualificationsFor(employee.employee_id)}] : [];
     });
@@ -247,9 +262,16 @@ export function createSampleWorkspace() {
   }
   const clinical = createSampleClinical({appointments:previewAppointments, chairs:resources,
     appointment:(row,actor) => registry.projection(row,actor), id, clockDate:sampleDate, treatments:standards,
+    priceFor:(project,day) => priceOn(project.treatment_type_id,day),
     materialsFor:master.materialsFor, specialRequirement:appointmentId => specialRequirements.get(appointmentId)});
   const registry: ReturnType<typeof createSampleAppointments> = createSampleAppointments({
     appointments:previewAppointments,branches,doctorId,
+    initialShiftIds:new Map(previewAppointments.flatMap(row => {
+      const shift = shifts.find(item => item.status === "PUBLISHED" && item.clinic_id === row.clinic
+        && item.dentist_id === doctorId(row) && Date.parse(appointmentStart(row)) >= Date.parse(item.start_at)
+        && Date.parse(appointmentEnd(row)) <= Date.parse(item.end_at));
+      return shift ? [[row.id,shift.shift_id]] : [];
+    })),
     treatment,
     visit:clinical.visit,visitId:clinical.visitIdForAppointment,chair:clinical.chairForAppointment,
     treatmentRefund:clinical.refundForAppointment,
@@ -263,7 +285,8 @@ export function createSampleWorkspace() {
     id,clock:sampleTime,
   });
   const billing = createSampleBilling({bills,appointments:previewAppointments,id,clockDate:sampleDate,visit:clinical.visit,
-    doctorId,bookingDeposits:() => deposits,clinicName});
+    doctorId,bookingDeposits:() => deposits,cancellationRefunds:registry.cancellationRefunds,
+    clinicName:clinic => branches.find(row => row.clinic_id === clinic)?.name});
 
   function homeClinic(clinicId: string | null) {
     const branch = branches.find(c => c.clinic_id === clinicId);
@@ -274,8 +297,8 @@ export function createSampleWorkspace() {
     const actor = sampleRoles[role];
     const owner = employees.find(e => e.employee_id === actor.employee);
     const active = owner?.account_status === "ACTIVE" && owner.employee_status !== "INACTIVE";
-    const global = active ? globalStaffRoles.get(actor.employee) ?? [] : [];
-    const scoped = active ? owner.grants : [];
+    const global = active ? globalPermissions(owner) : [];
+    const scoped = active ? scopedPermissions(owner) : [];
     const capabilities = [...new Set([...global, ...scoped.map(grant => grant.role_code)])];
     const clinics = global.some(code => code !== "HQ_ACCESS_ADMIN") ? branches
       : branches.filter(clinic => scoped.some(grant => grant.clinic_id === clinic.clinic_id));
@@ -297,7 +320,7 @@ export function createSampleWorkspace() {
       return staff.capabilities.includes(code)&&(!clinic||staff.role_clinic_ids?.[code]==null
         ||staff.role_clinic_ids[code]!.includes(clinic));
     };
-    const need=(code:string,clinic?:string)=>{if (!capability(code,clinic)) problem(403,"当前样例身份无权办理此项操作。");};
+    const need=(code:string,clinic?:string)=>{if (!capability(code,clinic)) problem(403,"当前账号不能办理此操作。");};
     const scheduleVisible = (row:Shift, dayView:boolean) => capability("HQ_SCHEDULER",row.clinic_id)
       || capability("CLINIC_MANAGER",row.clinic_id)
       || (dayView && capability("FRONT_DESK",row.clinic_id) && row.status === "PUBLISHED")
@@ -307,15 +330,18 @@ export function createSampleWorkspace() {
     const actor: SampleActor = {
       allowed:(roles,clinic) => roles.some(code => capability(code,clinic)),
       authorize:(roles,clinic) => {
-        if (!roles.some(code => capability(code,clinic))) problem(403,"当前样例身份无权办理此项操作。");
+        if (!roles.some(code => capability(code,clinic))) problem(403,"当前账号不能办理此操作。");
       },
       dentist:() => sampleRoles[role].employee,
     };
-    const appointmentRows=(clinic:string,start:string,end:string,doctor?:string)=>previewAppointments.filter(row=>
-      row.clinic===clinic&&(!doctor||doctorId(row)===doctor)
-      && ["booked","arrived","treating"].includes(row.status)&&overlap(start,end,appointmentStart(row),appointmentEnd(row)))
-      .map(row=>({appointment_id:row.id,appointment_no:row.id,clinic_id:row.clinic,dentist_id:doctorId(row),
-        start_at:appointmentStart(row),end_at:appointmentEnd(row),status:appointmentStates[row.status],patient_display:row.patient}));
+    const activeAppointments = (clinic: string) => previewAppointments.filter(row =>
+      row.clinic === clinic && ["booked","arrived","treating"].includes(row.status));
+    const shiftAppointments = (shift: Shift) => activeAppointments(shift.clinic_id)
+      .filter(row => registry.shiftId(row.id) === shift.shift_id);
+    function appointmentImpact(row: Appointment) {
+      const {appointment_id,appointment_no,claim_id,start_at,end_at,status} = registry.projection(row);
+      return {appointment_id,appointment_no,claim_id,start_at,end_at,status,clinic_id:row.clinic,dentist_id:doctorId(row)};
+    }
 
     function validateDraft(shift:Shift) {
       if(!operating(shift.clinic_id)) problem(409,"请选择启用的门店。");
@@ -355,7 +381,7 @@ export function createSampleWorkspace() {
     const periodInfo=(p:Period)=>{const rows=revisions.get(p.period_id)??[]; const current=confirmed(rows);
       return {...p,status:rows.at(-1)?.status??"OPEN",latest_confirmed_revision_no:current?.revision_no};};
 
-    function bookingOptions(q: URLSearchParams) {
+    function bookingOptions(q: URLSearchParams, excludeShiftId?: string) {
       const clinic = q.get("clinic_id"), doctor = q.get("dentist_id"), date = q.get("date");
       const project = standards.find(row => row.active && row.treatment_type_id === q.get("treatment_type_id"));
       if (!clinic || !date || !project?.default_slot_minutes || !operating(clinic)) return [];
@@ -364,6 +390,7 @@ export function createSampleWorkspace() {
       const preferred = q.get("preferred_start_at");
       const candidates = [];
       for (const shift of shifts.filter(row => row.status === "PUBLISHED" && row.clinic_id === clinic
+        && !withdrawingShifts.has(row.shift_id) && row.shift_id !== excludeShiftId
         && wanted(doctor, row.dentist_id) && dateOf(row.start_at) === date)) {
         const dentist = people().find(p => p.dentist_id === shift.dentist_id && p.clinic_ids.includes(clinic));
         if (!dentist || (project.required_qualification_id && !dentist.qualifications.some(item =>
@@ -640,8 +667,8 @@ export function createSampleWorkspace() {
           revenue: moneyValue(point.revenue), material_cost: moneyValue(point.material_cost),
           operating_cost: moneyValue(point.operating_cost), net_profit: moneyValue(point.net_profit),
           work_minutes: point.work_minutes.toFixed(0)}))},
-        sources: {operations: "合成收入按主单应计，耗材按固定比例估算，登记费用按季度自然日摊入。",
-          workload: "合成牙医实际计时。", resources: "合成牙椅、班次与预约占用。"},
+        sources: {operations: "收入按主单应计，耗材按固定比例估算，登记费用按季度自然日摊入。",
+          workload: "按牙医接诊时长汇总。", resources: "按牙椅、班次与预约占用汇总。"},
         details: {revenue: revenueDetails, material_cost: materialDetails, operating_cost: operatingDetails,
           net_profit: clinics.map(row => ({clinic_id: row.clinic_id, clinic_name: row.clinic_name,
             revenue: row.revenue, material_cost: row.material_cost, operating_cost: row.operating_cost, net_profit: row.net_profit})),
@@ -663,11 +690,20 @@ export function createSampleWorkspace() {
         ?? clinical.dispatch(route,q,method,b,actor);
       if (result !== undefined) return result;
       if (route === "/workbench/alerts") {
-        const rows = registry.rows(q,actor);
-        return {schedule:rows.some(row => row.status==="booked"),
-          clinical:capability("DENTIST") && rows.some(row => row.status==="arrived" || row.status==="treating"),
-          billing:capability("FRONT_DESK") && rows.some(row => row.status==="done" && (!row.invoice || bills[row.invoice]?.outstanding)),
-          reconciliation:false, corrections:false};
+        if (selected !== null) actor.authorize([...dailyRoles, ...performanceRoles, "HQ_CATALOG"], selected);
+        const date = q.get("date");
+        if (date !== null && (!validDate(date) || date === "9999-12-31")) {
+          problem(400,"请选择有效的业务日期。");
+        }
+        const frontRows = previewAppointments.filter(row => wanted(selected,row.clinic) && capability("FRONT_DESK",row.clinic));
+        const schedule = frontRows.some(row => wanted(date,row.date) && (row.status === "arrived"
+          || (row.status === "booked" && Date.parse(appointmentEnd(row)) <= Date.parse(sampleTime))));
+        const clinical = previewAppointments.some(row => wanted(selected,row.clinic) && capability("DENTIST",row.clinic)
+          && doctorId(row) === actor.dentist() && (row.status === "arrived" || row.status === "treating"));
+        const reconciliation = [...holds.values()].some(hold => wanted(selected,hold.clinic_id)
+          && capability("FRONT_DESK",hold.clinic_id) && hold.payment.status === "PENDING")
+          || frontRows.some(row => ["PENDING","FAILED"].includes(registry.projection(row).refund?.status ?? ""));
+        return {schedule,clinical,reconciliation,...billing.workbenchAlerts(identity(role),selected)};
       }
       const assistantRoute = "/reports/operations/assistant";
       if (route.startsWith(assistantRoute + "/")) {
@@ -677,7 +713,7 @@ export function createSampleWorkspace() {
       }
       if (route === "/holds/by-action") {
         const prior = holdActions.get(options.actionKey ?? "");
-        if (!prior || prior.clinic_id !== selected || prior.patient_id !== q.get("patient_id")) problem(404, "暂无该样例占位。");
+        if (!prior || prior.clinic_id !== selected || prior.patient_id !== q.get("patient_id")) problem(404, "找不到对应的占位。");
         need("FRONT_DESK", prior.clinic_id);
         return prior;
       }
@@ -689,10 +725,11 @@ export function createSampleWorkspace() {
         const prefer = new URLSearchParams({clinic_id:clinic, date, dentist_id:String(b.dentist_id),
           treatment_type_id:String(b.treatment_type_id), preferred_start_at:incoming.toISOString()});
         const selectedSlot = bookingOptions(prefer).find(item => item.shift_id === String(b.shift_id) && item.end_at === b.end_at);
-        if (!selectedSlot) problem(409, "该样例时段已不可用，请重新查询。");
+        if (!selectedSlot) problem(409, "该时段已不可用，请重新查询。");
         const hold = {...selectedSlot, patient_id:String(b.patient_id), claim_id:id(), status:"HOLD",
           server_time:new Date().toISOString(), expires_at:new Date(Date.now() + 300_000).toISOString(),
           specialRequirement:typeof b.special_requirement === "string" ? b.special_requirement : undefined,
+          requiredChairKind:standards.find(project => project.treatment_type_id === selectedSlot.treatment_type_id)?.required_chair_kind ?? null,
           payment:{deposit_id:id(), amount:"50.00", status:"NOT_STARTED"}};
         holds.set(hold.claim_id, hold);
         if (options.actionKey) holdActions.set(options.actionKey, hold);
@@ -701,7 +738,7 @@ export function createSampleWorkspace() {
       const holdRoute = route.match(/^\/holds\/(\d+)(\/release)?$/);
       if (holdRoute) {
         const hold = holds.get(holdRoute[1]);
-        if (!hold) problem(404, "暂无该样例占位。");
+        if (!hold) problem(404, "找不到对应的占位。");
         need("FRONT_DESK", hold.clinic_id);
         if (holdRoute[2] && hold.status === "HOLD") hold.status = "RELEASED";
         return hold;
@@ -709,17 +746,18 @@ export function createSampleWorkspace() {
       const depositRoute = route.match(/^\/deposit-payments\/(\d+)(\/simulate)?$/);
       if (depositRoute) {
         const hold = [...holds.values()].find(row => row.payment.deposit_id === depositRoute[1]);
-        if (!hold) problem(404, "暂无该样例预约金。");
+        if (!hold) problem(404, "找不到对应的预约金。");
         need("FRONT_DESK", hold.clinic_id);
         if (depositRoute[2] && hold.status !== "CONFIRMED") {
-          if (hold.status !== "HOLD" || Date.parse(hold.expires_at) <= Date.now()) problem(409, "样例占位已失效。");
+          if (hold.status !== "HOLD" || Date.parse(hold.expires_at) <= Date.now()) problem(409, "占位已失效。");
           if(!operating(hold.clinic_id)) problem(409,"门店已停用，请重新选择预约。");
           const name = registry.patient(hold.clinic_id,hold.patient_id)?.full_name;
-          if (!name) problem(404, "暂无该样例患者。");
+          if (!name) problem(404, "找不到对应的患者。");
           hold.appointment_id = "ADC-PREVIEW-" + id();
           hold.appointment_no = hold.appointment_id;
           hold.status = "CONFIRMED"; hold.payment.status = "PAID";
-          registry.establishDeposit(hold.appointment_id,hold.claim_id,hold.payment);
+          registry.establishDeposit(hold.appointment_id,hold.claim_id,hold.shift_id,hold.payment);
+          appointmentChairKinds.set(hold.appointment_id,hold.requiredChairKind);
           if (hold.specialRequirement) specialRequirements.set(hold.appointment_id,hold.specialRequirement);
           deposits.push({appointment_id:hold.appointment_id,deposit_id:hold.payment.deposit_id,claim_id:hold.claim_id,
             amount:hold.payment.amount,paid_at:sampleTime,clinic_id:hold.clinic_id});
@@ -732,7 +770,6 @@ export function createSampleWorkspace() {
         }
         return {...hold.payment, claim_status:hold.status, appointment_id:hold.appointment_id, appointment_no:hold.appointment_no};
       }
-      const dailyRoles = ["HQ_SCHEDULER","CLINIC_MANAGER","FRONT_DESK","DENTIST"];
       if (route==="/clinics") {
         const scope=[...dailyRoles,"HQ_OPERATIONS_QUERY"];
         actor.authorize(scope);
@@ -822,7 +859,12 @@ export function createSampleWorkspace() {
         }
         if(action==="affected-appointments"){
           if(!capability("CLINIC_MANAGER",row.clinic_id)) need("HQ_SCHEDULER",row.clinic_id);
-          return {items:appointmentRows(row.clinic_id,row.start_at,row.end_at,row.dentist_id)};
+          const items = shiftAppointments(row).map(booking => {
+            const params = new URLSearchParams({clinic_id:booking.clinic,date:booking.date,
+              treatment_type_id:treatment(booking)?.treatment_type_id ?? "",appointment_id:booking.id});
+            return {...appointmentImpact(booking),same_clinic_options:bookingOptions(params,row.shift_id)};
+          });
+          return {items,next_cursor:null};
         }
         need("HQ_SCHEDULER",row.clinic_id);
         if(action==="submit"&&row.status==="DRAFT"){
@@ -833,8 +875,15 @@ export function createSampleWorkspace() {
           row.status="PUBLISHED";return row;
         }
         if(action==="withdraw"&&row.status==="PUBLISHED"&&String(b.reason??"").trim()){
-          const affected=appointmentRows(row.clinic_id,row.start_at,row.end_at,row.dentist_id);
-          if(affected.length) throw new ApiError(409,{code:"SCHEDULE_CONFLICT",message:"需先协调受影响预约。",details:{appointments:affected}});
+          const affected=shiftAppointments(row).map(appointmentImpact);
+          if(affected.length) {
+            withdrawingShifts.add(row.shift_id);
+            throw new ApiError(409,{code:"SHIFT_CONFLICT",message:"已暂停该班次的新增预约，请先协调受影响的预约。",
+              details:{appointments:affected}});
+          }
+          for (const hold of holds.values()) {
+            if (hold.shift_id === row.shift_id && hold.status === "HOLD") hold.status = "RELEASED";
+          }
           row.status="CANCELLED";return row;
         }
         problem(409,"当前班次状态不允许此项操作。");
@@ -849,8 +898,18 @@ export function createSampleWorkspace() {
         const start_at=String(b.start_at),end_at=String(b.end_at),reason=String(b.reason??"").trim();
         ensureDates(start_at,end_at);
         if(!reason) problem(400,"请填写停用原因。");
-        chair.unavailability.push({unavailability_id:id(),start_at,end_at,reason});
-        return {appointments_to_review:appointmentRows(chair.clinic_id,start_at,end_at)};
+        if (chair.unavailability.some(row => overlap(start_at,end_at,row.start_at,row.end_at))) {
+          throw new ApiError(409,{code:"RESOURCE_CONFLICT",message:"这把牙椅已有重叠的停用区间。"});
+        }
+        const downtime = {unavailability_id:id(),start_at,end_at,reason};
+        chair.unavailability.push(downtime);
+        const impacted = activeAppointments(chair.clinic_id).filter(row => {
+          if (!overlap(start_at,end_at,appointmentStart(row),appointmentEnd(row))) return false;
+          const requiredKind = appointmentChairKinds.get(row.id);
+          const assigned = clinical.chairForAppointment(row.id);
+          return (!requiredKind || requiredKind === chair.chair_kind) && (!assigned || assigned.chair_id === chair.chair_id);
+        }).map(appointmentImpact);
+        return {...downtime,chair_id:chair.chair_id,appointments_to_review:impacted};
       }
       const masterResult=master.dispatch(route,method,b,{admin:capability("HQ_ACCESS_ADMIN"),
         catalog:identity(role).role_clinic_ids?.HQ_CATALOG===null});
@@ -859,9 +918,13 @@ export function createSampleWorkspace() {
         need("HQ_ACCESS_ADMIN");
         return {clinics:branches,
           employees:employees.map(({home_clinic_id,...employee}) => ({
-            ...employee,home_clinic:homeClinic(home_clinic_id),can_manage_profile:employee.employee_id!==sampleRoles[role].employee,
+            ...employee,home_clinic:homeClinic(home_clinic_id),
+            grants:employee.grants.filter(grant => grant.clinic_id!==home_clinic_id || grant.role_code!==employee.job_code),
+            can_manage_grants:employee.employee_id!==sampleRoles[role].employee,
+            can_manage_account:employee.employee_id!==sampleRoles[role].employee && employee.can_manage_account,
+            can_manage_profile:employee.employee_id!==sampleRoles[role].employee && !globalStaffRoles.get(employee.employee_id)?.length,
             permissions:[
-              ...employee.grants.map(grant => ({...grant,managed_by_deployment:false})),
+              ...scopedPermissions({...employee, home_clinic_id}).map(grant => ({...grant,managed_by_deployment:false})),
               ...(globalStaffRoles.get(employee.employee_id) ?? []).map(role_code =>
                 ({role_code,clinic_id:null,managed_by_deployment:true})),
             ],
@@ -876,8 +939,8 @@ export function createSampleWorkspace() {
         if(admin[2]==="history") return {items:audits.get(employee.employee_id)??[]};
         const reason=String(b.reason??"").trim(),isGrant=admin[2]==="grants",isProfile=admin[2]==="profile";
         if(!reason) problem(400,"请填写变更原因。");
-        if(isProfile ? employee.employee_id===sampleRoles[role].employee
-          : isGrant ? !employee.can_manage_grants : !employee.can_manage_account) problem(403,"该目标由部署维护。");
+        if(employee.employee_id===sampleRoles[role].employee || (isProfile ? globalStaffRoles.get(employee.employee_id)?.length
+          : isGrant ? !employee.can_manage_grants : !employee.can_manage_account)) problem(403,"该目标由部署维护。");
         let before:Body,after:Body;
         if(isProfile){
           const job_code = b.job_code as JobCode, home_clinic_id = b.home_clinic_id === null ? null : String(b.home_clinic_id);
@@ -888,11 +951,15 @@ export function createSampleWorkspace() {
           if (job_code === employee.job_code && home_clinic_id === employee.home_clinic_id)
             problem(400,"请选择需要变更的岗位资料。");
           before = {job_code:employee.job_code,home_clinic_id:employee.home_clinic_id};
+          employee.grants = employee.grants.filter(grant => capabilityMatchesJob(job_code, grant.role_code)
+            && (grant.clinic_id !== employee.home_clinic_id || grant.clinic_id === home_clinic_id));
           Object.assign(employee,{job_code,home_clinic_id});
           after = {job_code,home_clinic_id,reason};
         }else if(isGrant){
           const clinic_id=String(b.clinic_id),role_code=String(b.role_code);
-          if(!editable.includes(role_code)||!branches.some(c=>c.clinic_id===clinic_id)) problem(403,"该角色或门店不可授权。");
+          if(!editable.includes(role_code)||!branches.some(c=>c.clinic_id===clinic_id)) problem(403,"该功能或门店不可授权。");
+          if(b.granted && !capabilityMatchesJob(employee.job_code, role_code)) problem(403,"只能授予所属岗位对应的功能权限。");
+          if(b.granted && (clinic_id===employee.home_clinic_id || !operating(clinic_id))) problem(409,"只能向其他启用门店新增授权。");
           const matches=(g:{role_code:string;clinic_id:string})=>g.clinic_id===clinic_id&&g.role_code===role_code;
           const granted=employee.grants.some(matches);
           if(granted!==b.expected_granted||granted===b.granted) problem(409,"资料已更新，请重新查询。");
@@ -953,33 +1020,65 @@ export function createSampleWorkspace() {
         return withActions(row);
       }
       if(route==="/expenses"){
-        if(read) return {items:expenses.filter(x=>wanted(selected,x.clinic_id)&&wanted(q.get("period_id"),x.period_id))};
-        const clinic_id=String(b.clinic_id);need("CLINIC_MANAGER",clinic_id);
-        if(confirmed(revisions.get(String(b.period_id))??[])) problem(409,"已确认季度不能再登记费用。");
-        if(!b.expense_category||!b.evidence_ref||!finite(b.amount)||Number(b.amount)<0
-          ||!periods.some(x=>x.period_id===b.period_id)) problem(400,"请核对费用内容、金额及季度。");
-        const item={expense_id:id(),clinic_id,period_id:String(b.period_id),expense_category:String(b.expense_category),
-          scope:String(b.scope),amount:Number(b.amount).toFixed(2),evidence_ref:String(b.evidence_ref),dentist_id:b.dentist_id};
+        const roles = ["CLINIC_MANAGER", ...performanceRoles];
+        if (read) {
+          actor.authorize(roles,selected??undefined);
+          return {items:expenses.filter(row=>wanted(selected,row.clinic_id)&&wanted(q.get("period_id"),row.period_id)
+            && actor.allowed(roles,row.clinic_id)).sort((left,right)=>Number(right.expense_id)-Number(left.expense_id)),next_cursor:null};
+        }
+        const clinic_id=String(b.clinic_id ?? ""), period_id=String(b.period_id ?? "");
+        const expense_category=typeof b.expense_category === "string" ? b.expense_category.trim() : "";
+        const evidence_ref=typeof b.evidence_ref === "string" ? b.evidence_ref.trim() : "";
+        const amount=String(b.amount ?? "").trim();
+        const scope=b.scope, dentist_id=b.dentist_id == null ? null : String(b.dentist_id);
+        if(!clinic_id || !/^\d+$/.test(period_id) || !expense_category || expense_category.length>100
+          || !evidence_ref || evidence_ref.length>180 || !/^\d{1,12}(?:\.\d{1,2})?$/.test(amount)) {
+          problem(400,"请核对费用内容、金额及季度。");
+        }
+        if((scope!=="DIRECT" && scope!=="SHARED") || (scope==="DIRECT") !== (dentist_id!==null)) {
+          problem(400,"直接费用必须选择归属牙医，共同费用无需选择。");
+        }
+        need("CLINIC_MANAGER",clinic_id);
+        if(!periods.some(row=>row.period_id===period_id)) problem(404,"核算期间不存在。");
+        if(confirmed(revisions.get(period_id)??[])) problem(409,"该季度已确认，已确认的费用证据不能再登记。");
+        if(dentist_id !== null && !(employees.some(row=>row.employee_id===dentist_id && row.job_code==="DENTIST"
+          && (row.home_clinic_id===clinic_id || row.grants.some(grant=>grant.role_code==="DENTIST" && grant.clinic_id===clinic_id)))
+          || previewAppointments.some(row=>row.clinic===clinic_id && clinical.visitForAppointment(row.id)?.main_dentist_id===dentist_id))) {
+          problem(400,"直接费用的牙医缺少本店归属依据。");
+        }
+        const item={expense_id:id(),clinic_id,period_id,expense_category,scope,amount:Number(amount).toFixed(2),evidence_ref,dentist_id};
         expenses.push(item);return item;
       }
       const standard=route.match(/^\/catalog\/treatments(?:\/(\d+))?(\/prices)?$/);
       if(standard){
         const [,treatmentId,isPrices]=standard;
         const row=standards.find(x=>x.treatment_type_id===treatmentId);
-        if(!isPrices&&read) return {items:standards};
+        if(!isPrices&&read) return {items:standards.map(catalogView)};
         if(isPrices&&treatmentId&&row){
           const old=prices.get(treatmentId)??[];
-          if(read) return {items:old};
+          if(read) return {items:[...old].sort((left,right)=>right.effective_from.localeCompare(left.effective_from))};
           need("HQ_CATALOG");
           const effective_from=String(b.effective_from??""),effective_to=b.effective_to?String(b.effective_to):null;
           const replace=old.find(p=>p.price_id===b.replace_price_id);
           const replacement=b.replace_effective_to?String(b.replace_effective_to):null;
-          if(!effective_from||!finite(b.unit_price)||Number(b.unit_price)<0||(effective_to&&effective_to<=effective_from)
-            ||(replace&&(!replacement||replacement<=replace.effective_from))) problem(400,"请核对价格和生效日期。");
-          if(old.some(p=>p.effective_from<(effective_to??"9999")&&effective_from<((p===replace?replacement:p.effective_to)??"9999"))) problem(409,"价格生效区间重叠。");
+          const amount=String(b.unit_price??"").trim();
+          if(!validDate(effective_from)||!/^\d{1,10}(?:\.\d{1,2})?$/.test(amount)
+            ||(effective_to&&(!validDate(effective_to)||effective_to<=effective_from))
+            ||Boolean(b.replace_price_id)!==Boolean(replacement)||(replacement&&!validDate(replacement))) {
+            problem(400,"请核对价格和生效日期。");
+          }
+          if(b.replace_price_id&&!replace) problem(404,"找不到需要结束的价格版本。");
+          if(replace && replacement && (replacement <= replace.effective_from || (replace.effective_to && replacement > replace.effective_to))) {
+            throw new ApiError(409,{code:"RESOURCE_CONFLICT",message:"请选择原价格版本范围内的有效结束日期。"});
+          }
+          if(old.some(version => {
+            const end = version === replace ? replacement : version.effective_to;
+            return (!effective_to || version.effective_from < effective_to) && (!end || effective_from < end);
+          })) throw new ApiError(409,{code:"RESOURCE_CONFLICT",message:"同一项目的价格生效区间不能重叠。"});
           if(replace) replace.effective_to=replacement;
-          const result={price_id:id(),unit_price:Number(b.unit_price).toFixed(2),effective_from,effective_to};
-          prices.set(treatmentId,[result,...old]);row.current_unit_price=result.unit_price;return result;
+          const result={price_id:id(),unit_price:Number(amount).toFixed(2),effective_from,effective_to};
+          prices.set(treatmentId,[result,...old]);
+          return result;
         }
         need("HQ_CATALOG");
         if(treatmentId&&!row) problem(404,"找不到项目。");
@@ -987,7 +1086,7 @@ export function createSampleWorkspace() {
         if(!treatment_code||!b.treatment_name||!b.standard_unit||standards.some(x=>x!==row&&x.treatment_code===treatment_code)) problem(400,"请核对项目内容及唯一编码。");
         const result={...b,treatment_code,treatment_type_id:row?.treatment_type_id??id(),current_unit_price:row?.current_unit_price??null} as typeof standards[number];
         if(row) Object.assign(row,result);else standards.push(result);
-        return result;
+        return catalogView(result);
       }
       if(route==="/reports/operations"){
         need("HQ_OPERATIONS_QUERY");
@@ -1044,8 +1143,8 @@ export function createSampleWorkspace() {
             return row ? [{...p,revision_no:row.revision_no,company:row.company}] : [];
           }),
           ...operatingReport,
-          sources:{appointments:"合成统计",clinical:"合成接诊",coverage:"合成计费项目",
-            financial:"合成已确认收退",skills:"合成资质",performance:"合成确认版",
+          sources:{appointments:"按预约时段本地日期统计",clinical:"按接诊状态统计",coverage:"按已完成诊疗计费项目统计",
+            financial:"按账单应计、已确认收退和欠款汇总",skills:"按登记的牙医资质统计",performance:"自然季度内最新已确认版本",
             ...operatingReport.sources},
         };
       }
@@ -1077,9 +1176,9 @@ export function createSampleWorkspace() {
         return {items:items.slice(cursor,cursor+20),total:items.length,as_of:report.asOf,
           next_cursor:cursor+20<items.length?String(cursor+20):null};
       }
-      problem(404,"此样例没有相应记录。");
+      problem(404,"找不到对应的记录。");
     }
-    return async function request<T>(path:string, details:{method?:"GET"|"POST"|"PATCH";body?:unknown;actionKey?:string;signal?:AbortSignal;queueSearch?:string}={}):Promise<T>{
+    return async function request<T>(path:string, details:{method?:"GET"|"POST"|"PATCH"|"DELETE";body?:unknown;actionKey?:string;signal?:AbortSignal;queueSearch?:string}={}):Promise<T>{
       details.signal?.throwIfAborted();
       const [route,search] = path.split("?");
       const body = (details.body ?? {}) as Body;

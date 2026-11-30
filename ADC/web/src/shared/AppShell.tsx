@@ -5,7 +5,7 @@ import { useApiRequest } from "./ApiTransport";
 import { useWorkspaceRuntime } from "./WorkspaceRuntime";
 import { useRead } from "./useRead";
 import { Brand, Icon } from "./Icons";
-import { allowedSections, allowsAdministrationPath, canSeeDailyReconciliation, dailyRoles, groupedNavigation, hasAccessAdministration, hasRole, homeLabel, jobLabel, roleNames, workspaceTabs } from "./navigation";
+import { allowedSections, allowsAdministrationPath, canSeeDailyReconciliation, dailyRoles, groupedNavigation, hasRole, homeLabel, jobLabel, roleNames, workspaceTabs } from "./navigation";
 import type { StaffIdentity } from "./navigation";
 
 export type { StaffIdentity } from "./navigation";
@@ -35,7 +35,7 @@ function profileKey(identity: StaffIdentity) {
 function staffScope(identity: StaffIdentity) {
   const capabilities = [...identity.capabilities].sort();
   return JSON.stringify([
-    identity.account_id, identity.employee_id, capabilities,
+    identity.account_id, identity.employee_id, identity.job_code, capabilities,
     capabilities.map(role => {
       const scope = identity.role_clinic_ids?.[role];
       return scope === null ? null : [...(scope ?? [])].sort();
@@ -276,7 +276,6 @@ export function AppShell({ renderWorkArea, sample }: {
           <span className="staff-avatar"><Icon name="user"/></span>
           <span className="rail-account-name"><strong>{identity.full_name || "员工账号"}</strong>
             <small>{identity.employee_no || identity.account_id} · {jobLabel(identity.job_code)}</small>
-            {hasAccessAdministration(identity) && <small className="rail-admin-label">管理员权限</small>}
           </span>
           <Icon name="chevron" size={13} />
         </summary>

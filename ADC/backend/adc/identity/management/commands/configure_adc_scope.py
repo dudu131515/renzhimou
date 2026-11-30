@@ -1,13 +1,15 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from adc.common.http import ApiProblem
 from adc.identity.audit import record_event
+from adc.identity.clinic_coverage import require_dentist_handoff
 from adc.identity.models import AppRole, Clinic, Employee, EmployeeRole, UserAccount
-from adc.identity.permissions import ACCESS_ADMIN_ROLE, HQ_ROLES, LOCAL_ROLES
+from adc.identity.permissions import ACCESS_ADMIN_ROLE, HQ_ROLES, LOCAL_ROLES, grant_job, staff_job
 
 
 class Command(BaseCommand):
-    help = "Maintain an ADC employee's role scope using the authorized provisioning account."
+    help = "Maintain an ADC employee's function permissions and clinic scope using the provisioning account."
 
     def add_arguments(self, parser):
         parser.add_argument("employee_no")
@@ -18,7 +20,7 @@ class Command(BaseCommand):
 
     def handle(self, *, employee_no, role_code, clinic_no, actor_account_id, revoke, **options):
         if role_code in LOCAL_ROLES and not clinic_no:
-            raise CommandError("Clinic-scoped roles require --clinic-no.")
+            raise CommandError("Clinic job coverage requires --clinic-no.")
         if role_code == ACCESS_ADMIN_ROLE and clinic_no:
             raise CommandError("Access administration must be provisioned without --clinic-no.")
         with transaction.atomic():
@@ -43,15 +45,32 @@ class Command(BaseCommand):
         existing = grants.first()
         if (existing is None and revoke) or (existing is not None and not revoke):
             return
+        if not revoke:
+            rows = list(EmployeeRole.objects.filter(employee=employee).values_list("role__role_code", "scope_clinic_id"))
+            job = staff_job(employee.job_code, rows)
+            if (job is not None or rows) and job != grant_job(role_code, clinic.pk if clinic else None):
+                raise CommandError("This permission is incompatible with the employee's job.")
 
         if revoke and role_code == ACCESS_ADMIN_ROLE:
             active_admins = UserAccount.objects.filter(
                 status="ACTIVE", employee__employeerole__role=role,
                 employee__employeerole__scope_clinic__isnull=True,
-            ).exclude(employee__status="INACTIVE")
-            if active_admins.filter(employee=employee).exists() and not active_admins.exclude(employee=employee).exists():
+            ).exclude(employee__status="INACTIVE").select_related("employee").prefetch_related("employee__employeerole_set__role")
+            administrator_ids = {
+                account.employee_id for account in active_admins
+                if staff_job(account.employee.job_code, [
+                    (grant.role.role_code, grant.scope_clinic_id) for grant in account.employee.employeerole_set.all()
+                ]) == Employee.Job.HEADQUARTERS
+            }
+            if administrator_ids == {employee.pk}:
                 raise CommandError("Cannot revoke the last effective access administrator.")
         if revoke:
+            if role_code == Employee.Job.DENTIST:
+                try:
+                    require_dentist_handoff(employee, job_code=employee.job_code, home_clinic_id=employee.home_clinic_id,
+                                            removed_grants={existing.pk})
+                except ApiProblem as exc:
+                    raise CommandError(str(exc.detail)) from exc
             existing.delete()
         else:
             EmployeeRole.objects.create(employee=employee, role=role, scope_clinic=clinic)

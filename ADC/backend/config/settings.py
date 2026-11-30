@@ -90,7 +90,7 @@ if ADC_ENV == "experience" and not ALLOWED_HOSTS:
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 INSTALLED_APPS = [
-    "django.contrib.sessions", "rest_framework", "adc.identity", "adc.reporting", "adc.scheduling", "adc.catalog",
+    "django.contrib.sessions", "rest_framework", "adc.identity", "adc.reporting", "adc.knowledge", "adc.advisor", "adc.scheduling", "adc.catalog",
     "adc.booking",
     "adc.payments",
     "adc.clinical",
