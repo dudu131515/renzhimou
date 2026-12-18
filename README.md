@@ -18,6 +18,7 @@
 - **阿里云轻量应用服务器：已购买并运行。** 杭州地域，2 核 2 GiB，40 GiB 云盘。
 - **域名：已购买。** `renzhimou.cn` 状态正常。
 - **网站 ICP 备案：管局审核中。** 尚未取得备案号，网站正式 HTTPS 域名暂未上线。
+- **部署截图与验证记录：** [部署证据](submission/deployment-2026-12-18/README.md)。
 
 公开演示暂由 GitHub Pages 提供，复用正式端的 React 页面、组件和业务流程；Django 与 PostgreSQL 的正式部署配置保留在 [ADC/deploy](ADC/deploy/README.md)。备案完成后可切换到云服务器正式环境。
 
