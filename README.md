@@ -11,6 +11,19 @@
 | 快速体验 | [地址、岗位账号和操作步骤](体验与使用说明.md) · [本地部署与数据库](ADC/specs/001-adc-system/quickstart.md) |
 | 需求与验收 | [版本及验收记录](submission/README.md) · [系统需求和用例](ADC/specs/001-adc-system/spec.md) |
 
+## 备案经过：小程序先进去，网站被挤到后面，拖了快一个月
+
+> [!IMPORTANT]
+> **当时网站和小程序是一起去提交备案的，本来想两边一起把流程走完。结果小程序先进去了，把网站挤到了后面。**
+>
+> 网站这边从 2026 年 11 月 19 日提交，11 月 20 日收到工信部核验短信，之后页面一直显示“管局审核”，预估写着 11 个工作日，实际前后拖了快一个月，直到 2026 年 12 月 16 日才审核通过。那段时间确实拖得有点久。
+>
+> 最后两边都下来了：小程序备案先成功，网站也拿到了 `豫ICP备2026065678号`。
+
+| 工信部备案提交短信 | 管局审核阶段（历史截图） | 审核通过短信 |
+| --- | --- | --- |
+| ![工信部备案提交短信](submission/deployment-2026-12-18/website-icp-submitted.jpg) | ![管局审核阶段](submission/deployment-2026-12-18/aliyun-icp-review.png) | ![ICP 备案通过短信](submission/deployment-2026-12-18/website-icp-approved.jpg) |
+
 ## 项目概况（2026-12-19）
 
 - **微信小程序：已打通并可访问。** 患者端首页、预约、我的和费用单可在微信端打开，当前使用合成数据演示；正式提审前仍需完成生产数据库和真实微信登录配置。
@@ -18,13 +31,7 @@
 - **网站 ICP 备案：已通过。** 备案号 `豫ICP备2026065678号`，审核通过日期 2026-12-16。
 - **阿里云轻量应用服务器：已购买并运行。** 杭州地域，2 核 2 GiB，40 GiB 云盘。
 - **域名：已购买。** `renzhimou.cn` 状态正常。
-- **部署截图与验证记录：** 下方直接附截图。
-
-当时网站和小程序是一起去备案的，结果小程序先挤进去了，网站被挤到后面，硬生生拖了快一个月。最后小程序备案先成功，网站也在 2026-12-16 通过审核，拿到 `豫ICP备2026065678号`。
-
-| 工信部备案提交短信 | 管局审核阶段（历史截图） | 审核通过短信 |
-| --- | --- | --- |
-| ![工信部备案提交短信](submission/deployment-2026-12-18/website-icp-submitted.jpg) | ![管局审核阶段](submission/deployment-2026-12-18/aliyun-icp-review.png) | ![ICP 备案通过短信](submission/deployment-2026-12-18/website-icp-approved.jpg) |
+- **部署与访问证据：** 下方直接附服务器、域名和小程序截图；完整说明见 [项目概况](submission/deployment-2026-12-18/项目概况.md)。
 
 | 阿里云轻量应用服务器 | 域名 |
 | --- | --- |
@@ -33,8 +40,6 @@
 | 小程序首页 | 小程序预约 | 小程序我的 |
 | --- | --- | --- |
 | ![小程序首页](submission/deployment-2026-12-18/miniprogram-home.png) | ![小程序预约](submission/deployment-2026-12-18/miniprogram-booking.png) | ![小程序我的](submission/deployment-2026-12-18/miniprogram-account.png) |
-
-完整项目概况与截图说明：[项目概况](submission/deployment-2026-12-18/项目概况.md)。
 
 公开演示暂由 GitHub Pages 提供，复用正式端的 React 页面、组件和业务流程；Django 与 PostgreSQL 的正式部署配置保留在 [ADC/deploy](ADC/deploy/README.md)。网站 ICP 备案已通过，正式 HTTPS 部署仍在收尾。
 
