@@ -33,6 +33,12 @@
 - **域名：已购买。** `renzhimou.cn` 状态正常。
 - **部署与访问证据：** 下方直接附服务器、域名和小程序截图；完整说明见 [项目概况](submission/deployment-2026-12-18/项目概况.md)。
 
+### 小程序二维码
+
+扫码访问小程序：
+
+![小程序二维码](submission/deployment-2026-12-18/miniprogram-qr.png)
+
 | 阿里云轻量应用服务器 | 域名 |
 | --- | --- |
 | ![阿里云轻量服务器运行中](submission/deployment-2026-12-18/aliyun-light-server.png) | ![域名状态正常](submission/deployment-2026-12-18/renzhimou-domain.png) |
